@@ -1,0 +1,256 @@
+"""验证可编辑的优先级队列和按日保存的领取记录。"""
+
+import json
+import tempfile
+import unittest
+from dataclasses import asdict, replace
+from pathlib import Path
+
+from plugins.daily_stamina.planner import Progress, ProgressStore, Reward
+from plugins.daily_stamina.queue import (
+    CATEGORY_DOMAIN,
+    CATEGORY_HUNTER,
+    CATEGORY_PILGRIMAGE,
+    HUNTER_TARGETS,
+    QueueItem,
+    new_queue_item,
+    next_queue_reward,
+    normalize_queue,
+)
+
+DAY = "2026-12-01"
+
+
+class TestDailyStaminaQueue(unittest.TestCase):
+    def test_new_rows_default_to_one_coin_claim_and_have_independent_ids(self):
+        first = new_queue_item()
+        second = new_queue_item()
+        self.assertEqual(first["target"], "甲硬币")
+        self.assertEqual(first["count"], 1)
+        self.assertEqual(first["category"], CATEGORY_DOMAIN)
+        self.assertFalse(first["double"])
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(normalize_queue([first]), [QueueItem(id=first["id"])])
+
+    def test_normalization_preserves_order_and_each_editable_value(self):
+        rows = [
+            QueueItem("material", "异能升级材料", count=3, target_id=5, double=True),
+            QueueItem("character", "角色经验", count=2),
+        ]
+        self.assertEqual(normalize_queue([asdict(row) for row in rows]), rows)
+
+    def test_invalid_configuration_is_rejected_instead_of_spending_on_fallback(self):
+        valid = new_queue_item()
+        invalid_changes = (
+            {"id": ""},
+            {"id": 1},
+            {"target": "不存在"},
+            {"target": ["甲硬币"]},
+            {"count": 0},
+            {"count": 1000},
+            {"count": True},
+            {"target_id": 0},
+            {"target_id": 6},
+            {"target_id": True},
+            {"double": 1},
+            {"unknown": "字段"},
+        )
+        for change in invalid_changes:
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    normalize_queue([{**valid, **change}])
+        for raw in (None, {}, "queue", [valid, valid], [None]):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    normalize_queue(raw)
+
+    def test_topmost_unfinished_row_runs_until_its_count_is_complete(self):
+        items = [QueueItem("first", "角色经验", 2), QueueItem("second", "甲硬币")]
+        progress = Progress()
+        selected = []
+        for _ in range(3):
+            reward = next_queue_reward(240, DAY, items, progress)
+            selected.append(reward.task_id)
+            progress = replace(progress, pending=reward).confirmed()
+        self.assertEqual(selected, ["first", "first", "second"])
+        self.assertEqual(progress.queue_counts, {"first": 2, "second": 1})
+        self.assertIsNone(next_queue_reward(240, DAY, items, progress))
+
+    def test_reordering_changes_next_priority_without_losing_completed_counts(self):
+        first = QueueItem("first", "角色经验", 2)
+        second = QueueItem("second", "甲硬币")
+        progress = Progress(queue_day=DAY, queue_counts={"first": 1})
+        self.assertEqual(next_queue_reward(240, DAY, [first, second], progress).task_id, "first")
+        self.assertEqual(next_queue_reward(240, DAY, [second, first], progress).task_id, "second")
+
+    def test_insufficient_stamina_does_not_skip_a_higher_priority_double_claim(self):
+        items = [QueueItem("first", "异能升级材料", double=True), QueueItem("second")]
+        for stamina in (0, 39, 40, 79):
+            with self.subTest(stamina=stamina):
+                self.assertIsNone(next_queue_reward(stamina, DAY, items, Progress()))
+        self.assertEqual(
+            next_queue_reward(80, DAY, items, Progress()),
+            Reward(DAY, "ability", 1, 2, "first"),
+        )
+
+    def test_single_material_claim_is_allowed_when_selected_explicitly(self):
+        items = [QueueItem("material", "异能升级材料", target_id=4)]
+        self.assertEqual(
+            next_queue_reward(40, DAY, items, Progress()),
+            Reward(DAY, "ability", 4, 1, "material"),
+        )
+
+    def test_double_claim_counts_as_one_battle_and_leaves_legacy_cycle_unchanged(self):
+        pending = Reward(DAY, "resource", 3, 2, "coin")
+        progress = Progress(ability_day="2026-11-30", cursor=3, pending=pending)
+        confirmed = progress.confirmed()
+        self.assertEqual(confirmed.queue_counts, {"coin": 1})
+        self.assertEqual(confirmed.queue_day, DAY)
+        self.assertEqual((confirmed.ability_day, confirmed.cursor), ("2026-11-30", 3))
+        self.assertIsNone(confirmed.pending)
+
+    def test_new_day_restarts_counts_and_ignores_removed_or_completed_rows(self):
+        items = [QueueItem("coin")]
+        progress = Progress(queue_day=DAY, queue_counts={"coin": 1, "removed": 3})
+        self.assertIsNone(next_queue_reward(40, DAY, items, progress))
+        reward = next_queue_reward(40, "2026-12-02", items, progress)
+        confirmed = replace(progress, pending=reward).confirmed()
+        self.assertEqual(confirmed.queue_day, "2026-12-02")
+        self.assertEqual(confirmed.queue_counts, {"coin": 1})
+
+    def test_increasing_count_runs_only_the_added_claims(self):
+        progress = Progress(queue_day=DAY, queue_counts={"coin": 1})
+        items = [QueueItem("coin", count=2)]
+        reward = next_queue_reward(40, DAY, items, progress)
+        progress = replace(progress, pending=reward).confirmed()
+        self.assertIsNone(next_queue_reward(40, DAY, items, progress))
+
+    def test_empty_queue_never_falls_back_to_old_fixed_ratio(self):
+        self.assertIsNone(next_queue_reward(240, DAY, [], Progress()))
+
+    def test_old_rows_without_category_keep_domain_selection_and_identifier(self):
+        old = {"id": "old", "target": "角色经验", "count": 2}
+        item = normalize_queue([old])[0]
+        self.assertEqual((item.id, item.category, item.target), ("old", CATEGORY_DOMAIN, "角色经验"))
+
+    def test_hunter_and_pilgrimage_use_sixty_stamina_and_keep_target_names(self):
+        for category, target, kind in (
+            (CATEGORY_HUNTER, HUNTER_TARGETS[1], "hunter"),
+            (CATEGORY_PILGRIMAGE, "Good Boy Stamp", "pilgrimage"),
+        ):
+            with self.subTest(category=category):
+                items = [QueueItem("boss", target, category=category), QueueItem("coin")]
+                self.assertIsNone(next_queue_reward(59, DAY, items, Progress()))
+                reward = next_queue_reward(60, DAY, items, Progress())
+                self.assertEqual((reward.kind, reward.target_name), (kind, target))
+                self.assertEqual(reward.stamina_cost, 60)
+                self.assertEqual(replace(Progress(), pending=reward).confirmed().queue_counts,
+                                 {"boss": 1})
+
+    def test_new_domain_material_types_keep_material_index_and_cost(self):
+        for target, kind, identifier in (("弧盘突破材料", "arc", 5), ("空幕", "console", 6)):
+            with self.subTest(target=target):
+                item = QueueItem("material", target, target_id=identifier)
+                self.assertEqual(normalize_queue([asdict(item)]), [item])
+                reward = next_queue_reward(40, DAY, [item], Progress())
+                self.assertEqual((reward.kind, reward.target_id, reward.stamina_cost),
+                                 (kind, identifier, 40))
+
+    def test_category_and_target_must_match_and_bosses_cannot_use_legacy_double(self):
+        for changes in (
+            {"category": "不存在"},
+            {"category": CATEGORY_HUNTER},
+            {"category": CATEGORY_DOMAIN, "target": HUNTER_TARGETS[0]},
+            {"category": CATEGORY_PILGRIMAGE, "target": ""},
+            {"category": CATEGORY_HUNTER, "target": HUNTER_TARGETS[0], "double": True},
+        ):
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):
+                    normalize_queue([{**new_queue_item(), **changes}])
+
+    def test_unresolved_claim_prevents_another_queue_claim(self):
+        progress = Progress(pending=Reward(DAY, "resource", 3, 1, "coin"))
+        with self.assertRaises(ValueError):
+            next_queue_reward(240, DAY, [QueueItem("coin")], progress)
+
+
+class TestDailyStaminaQueueStore(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.store = ProgressStore(Path(self.temporary.name) / "progress.json")
+
+    def test_version_one_load_preserves_legacy_pending_and_can_save_current_version(self):
+        legacy = {
+            "version": 1,
+            "ability_day": "2026-11-30",
+            "cursor": 3,
+            "pending": {"day": DAY, "kind": "ability", "target_id": 2, "units": 2},
+        }
+        self.store.path.write_text(json.dumps(legacy), encoding="utf-8")
+        progress = self.store.load()
+        self.assertEqual(progress.pending, Reward(DAY, "ability", 2, 2))
+        self.assertEqual((progress.queue_day, progress.queue_counts), ("", {}))
+        confirmed = progress.confirmed()
+        self.assertEqual((confirmed.ability_day, confirmed.cursor), (DAY, 3))
+        self.store.save(confirmed)
+        data = json.loads(self.store.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["version"], 3)
+        self.assertEqual(self.store.load(), confirmed)
+
+    def test_single_material_pending_and_completed_counts_survive_reload(self):
+        progress = Progress(
+            pending=Reward(DAY, "ability", 5, 1, "material"),
+            queue_day=DAY,
+            queue_counts={"coin": 3},
+        )
+        self.store.save(progress)
+        self.assertEqual(self.store.load(), progress)
+        self.store.save(self.store.load().confirmed())
+        self.assertEqual(self.store.load().queue_counts, {"coin": 3, "material": 1})
+
+    def test_version_two_completion_is_retained_for_old_rows_without_category(self):
+        old = {
+            "version": 2,
+            "ability_day": "",
+            "cursor": 0,
+            "pending": None,
+            "queue_day": DAY,
+            "queue_counts": {"old": 1},
+        }
+        self.store.path.write_text(json.dumps(old), encoding="utf-8")
+        progress = self.store.load()
+        items = normalize_queue([{"id": "old", "target": "甲硬币", "count": 1}])
+        self.assertIsNone(next_queue_reward(240, DAY, items, progress))
+        self.store.save(progress)
+        self.assertEqual(self.store.load().queue_counts, {"old": 1})
+
+    def test_invalid_queue_progress_does_not_reset_daily_completion(self):
+        base = {"version": 2, **asdict(Progress())}
+        changes = (
+            {"queue_day": 1},
+            {"queue_day": "invalid"},
+            {"queue_counts": []},
+            {"queue_day": DAY, "queue_counts": {"coin": -1}},
+            {"queue_day": DAY, "queue_counts": {"coin": True}},
+            {"queue_day": DAY, "queue_counts": {" ": 1}},
+            {"queue_counts": {"coin": 1}},
+        )
+        for change in changes:
+            with self.subTest(change=change):
+                self.store.path.write_text(json.dumps({**base, **change}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "记录损坏"):
+                    self.store.load()
+
+    def test_new_dungeon_pending_can_be_recovered_after_reload(self):
+        for kind, name in (("hunter", HUNTER_TARGETS[0]), ("pilgrimage", "Good Boy Stamp")):
+            with self.subTest(kind=kind):
+                pending = Reward(DAY, kind, 1, 1, "boss", name)
+                self.store.save(Progress(pending=pending))
+                loaded = self.store.load()
+                self.assertEqual(loaded.pending, pending)
+                self.assertEqual(loaded.confirmed().queue_counts, {"boss": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()

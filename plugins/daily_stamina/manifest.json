@@ -1,0 +1,6 @@
+{
+  "file_name": "daily_stamina",
+  "script_name": "日常队列",
+  "version": "1.2.3",
+  "tasks": [["task", "DailyStaminaTask"]]
+}
