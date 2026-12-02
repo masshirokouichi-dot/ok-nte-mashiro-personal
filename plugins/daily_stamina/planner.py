@@ -10,8 +10,6 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 REWARD_COST = 40
-# 4个位置按角色经验:弧盘经验:甲硬币=1:1:2分配, 余量从甲硬币开始。
-RESOURCE_CYCLE = (3, 1, 2, 3)
 
 
 @dataclass(frozen=True)
@@ -34,10 +32,8 @@ class Reward:
 
 @dataclass(frozen=True)
 class Progress:
-    """分离日期和分配位置, 跨日时保留未用完的分配进度。"""
+    """按游戏日期记录队列完成次数, 并保留结果尚未确认的领取。"""
 
-    ability_day: str = ""
-    cursor: int = 0
     pending: Reward | None = None
     queue_day: str = ""
     queue_counts: dict[str, int] = field(default_factory=dict)
@@ -46,21 +42,17 @@ class Progress:
         """仅将已确认领取的奖励计入完成记录。"""
         if self.pending is None:
             raise ValueError("没有等待确认的领取记录")
-        if self.pending.task_id:
-            # 单倍与双倍都按一次战斗计数, 与旧版固定分配状态分开记录。
-            counts = dict(self.queue_counts) if self.queue_day == self.pending.day else {}
-            counts[self.pending.task_id] = counts.get(self.pending.task_id, 0) + 1
-            return replace(
-                self,
-                queue_day=self.pending.day,
-                queue_counts=counts,
-                pending=None,
-            )
-        if self.pending.kind == "ability":
-            return replace(self, ability_day=self.pending.day, pending=None)
+        if not self.pending.task_id:
+            # 旧记录没有稳定的队列ID, 人工确认后只清除中断记录, 不记到任何当前任务。
+            return replace(self, pending=None)
+
+        # 单倍与双倍都按一次战斗计数。
+        counts = dict(self.queue_counts) if self.queue_day == self.pending.day else {}
+        counts[self.pending.task_id] = counts.get(self.pending.task_id, 0) + 1
         return replace(
             self,
-            cursor=(self.cursor + self.pending.units) % len(RESOURCE_CYCLE),
+            queue_day=self.pending.day,
+            queue_counts=counts,
             pending=None,
         )
 
@@ -75,22 +67,6 @@ def game_day(now: datetime, reset_hour: int, utc_offset: int) -> str:
     return (local - timedelta(hours=reset_hour)).date().isoformat()
 
 
-def next_reward(stamina: int, day: str, ability_id: int, progress: Progress) -> Reward | None:
-    """优先领取异能材料, 其余按持久化的1:1:2顺序消耗。"""
-    if progress.pending is not None:
-        raise ValueError("请先确认上次中断的领取结果")
-    units = stamina // REWARD_COST
-    if progress.ability_day != day:
-        # 体力不足80时不改为单倍, 而是等待指定的双倍领取。
-        return Reward(day, "ability", ability_id, 2) if units >= 2 else None
-    if units < 1:
-        return None
-    target_id = RESOURCE_CYCLE[progress.cursor]
-    next_id = RESOURCE_CYCLE[(progress.cursor + 1) % len(RESOURCE_CYCLE)]
-    count = 2 if units >= 2 and target_id == next_id else 1
-    return Reward(day, "resource", target_id, count)
-
-
 class ProgressStore:
     """以原子方式保存记录, 避免写入中断或保存失败导致已领取记录丢失。"""
 
@@ -103,16 +79,9 @@ class ProgressStore:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             version = data["version"]
-            if type(version) is not int or version not in (1, 2, 3):
+            if type(version) is not int or version not in (1, 2, 3, 4):
                 raise ValueError("未知的记录版本")
-            ability_day = data["ability_day"]
-            if not isinstance(ability_day, str):
-                raise ValueError("日期格式错误")
-            if ability_day:
-                date.fromisoformat(ability_day)
-            cursor = data["cursor"]
-            if type(cursor) is not int or not 0 <= cursor < len(RESOURCE_CYCLE):
-                raise ValueError("配分位置错误")
+            # 旧版本的固定分配字段不再参与运行, 只保留仍有意义的队列和中断记录。
             pending = Reward(**data["pending"]) if data["pending"] is not None else None
             if pending is not None:
                 date.fromisoformat(pending.day)
@@ -134,7 +103,6 @@ class ProgressStore:
                     or not isinstance(pending.task_id, str)
                     or (pending.task_id and not pending.task_id.strip())
                     or (version == 1 and pending.task_id)
-                    or (not pending.task_id and pending.kind == "ability" and pending.units != 2)
                     or not isinstance(pending.target_name, str)
                     or (
                         pending.kind in ("hunter", "pilgrimage")
@@ -161,7 +129,7 @@ class ProgressStore:
                     raise ValueError("任务队列次数错误")
                 if queue_counts and not queue_day:
                     raise ValueError("任务队列记录缺少日期")
-            return Progress(ability_day, cursor, pending, queue_day, queue_counts)
+            return Progress(pending=pending, queue_day=queue_day, queue_counts=queue_counts)
         except (ValueError, KeyError, TypeError) as error:
             # 记录损坏时不自动重置, 避免误判为未领取而重复消耗。
             raise ValueError("每日体力领取记录损坏, 已停止以避免重复领取") from error
@@ -180,7 +148,7 @@ class ProgressStore:
                 delete=False,
             ) as output:
                 temporary_path = Path(output.name)
-                json.dump({"version": 3, **asdict(progress)}, output, ensure_ascii=False, indent=2)
+                json.dump({"version": 4, **asdict(progress)}, output, ensure_ascii=False, indent=2)
                 output.flush()
                 os.fsync(output.fileno())
             os.replace(temporary_path, self.path)

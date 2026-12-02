@@ -100,13 +100,12 @@ class TestDailyStaminaQueue(unittest.TestCase):
             Reward(DAY, "ability", 4, 1, "material"),
         )
 
-    def test_double_claim_counts_as_one_battle_and_leaves_legacy_cycle_unchanged(self):
+    def test_double_claim_counts_as_one_battle_and_preserves_other_queue_counts(self):
         pending = Reward(DAY, "resource", 3, 2, "coin")
-        progress = Progress(ability_day="2026-11-30", cursor=3, pending=pending)
+        progress = Progress(pending=pending, queue_day=DAY, queue_counts={"material": 2})
         confirmed = progress.confirmed()
-        self.assertEqual(confirmed.queue_counts, {"coin": 1})
+        self.assertEqual(confirmed.queue_counts, {"material": 2, "coin": 1})
         self.assertEqual(confirmed.queue_day, DAY)
-        self.assertEqual((confirmed.ability_day, confirmed.cursor), ("2026-11-30", 3))
         self.assertIsNone(confirmed.pending)
 
     def test_new_day_restarts_counts_and_ignores_removed_or_completed_rows(self):
@@ -191,11 +190,16 @@ class TestDailyStaminaQueueStore(unittest.TestCase):
         progress = self.store.load()
         self.assertEqual(progress.pending, Reward(DAY, "ability", 2, 2))
         self.assertEqual((progress.queue_day, progress.queue_counts), ("", {}))
+        with self.assertRaisesRegex(ValueError, "请先确认"):
+            next_queue_reward(240, DAY, [QueueItem("material")], progress)
+
+        # 旧记录没有队列ID, 确认结果后不会给任意新建任务增加次数。
         confirmed = progress.confirmed()
-        self.assertEqual((confirmed.ability_day, confirmed.cursor), (DAY, 3))
+        self.assertEqual(confirmed, Progress())
         self.store.save(confirmed)
         data = json.loads(self.store.path.read_text(encoding="utf-8"))
-        self.assertEqual(data["version"], 3)
+        self.assertEqual(set(data), {"version", "pending", "queue_day", "queue_counts"})
+        self.assertEqual(data["version"], 4)
         self.assertEqual(self.store.load(), confirmed)
 
     def test_single_material_pending_and_completed_counts_survive_reload(self):
@@ -205,6 +209,8 @@ class TestDailyStaminaQueueStore(unittest.TestCase):
             queue_counts={"coin": 3},
         )
         self.store.save(progress)
+        data = json.loads(self.store.path.read_text(encoding="utf-8"))
+        self.assertEqual(data, {"version": 4, **asdict(progress)})
         self.assertEqual(self.store.load(), progress)
         self.store.save(self.store.load().confirmed())
         self.assertEqual(self.store.load().queue_counts, {"coin": 3, "material": 1})
@@ -224,6 +230,44 @@ class TestDailyStaminaQueueStore(unittest.TestCase):
         self.assertIsNone(next_queue_reward(240, DAY, items, progress))
         self.store.save(progress)
         self.assertEqual(self.store.load().queue_counts, {"old": 1})
+
+    def test_version_three_migration_retains_queue_counts_and_uncertain_claim(self):
+        pending = Reward(DAY, "ability", 2, 1, "material")
+        old = {
+            "version": 3,
+            "ability_day": "2026-11-30",
+            "cursor": 3,
+            "pending": asdict(pending),
+            "queue_day": DAY,
+            "queue_counts": {"material": 1, "coin": 2},
+        }
+        self.store.path.write_text(json.dumps(old), encoding="utf-8")
+        progress = self.store.load()
+        self.assertEqual(
+            progress,
+            Progress(pending=pending, queue_day=DAY, queue_counts={"material": 1, "coin": 2}),
+        )
+        self.assertEqual(json.loads(self.store.path.read_text(encoding="utf-8")), old)
+        with self.assertRaisesRegex(ValueError, "请先确认"):
+            next_queue_reward(240, DAY, [QueueItem("material", count=2)], progress)
+
+        # 升级保存仍保留待确认领取, 直到用户明确确认才推进该行进度。
+        self.store.save(progress)
+        migrated = json.loads(self.store.path.read_text(encoding="utf-8"))
+        self.assertEqual(migrated, {"version": 4, **asdict(progress)})
+        self.assertEqual(self.store.load(), progress)
+        self.store.save(self.store.load().confirmed())
+        self.assertEqual(self.store.load().queue_counts, {"material": 2, "coin": 2})
+
+    def test_legacy_confirmation_does_not_change_current_queue_counts(self):
+        progress = Progress(
+            pending=Reward(DAY, "ability", 2, 2),
+            queue_day=DAY,
+            queue_counts={"material": 1},
+        )
+        self.assertEqual(
+            progress.confirmed(), Progress(queue_day=DAY, queue_counts={"material": 1})
+        )
 
     def test_invalid_queue_progress_does_not_reset_daily_completion(self):
         base = {"version": 2, **asdict(Progress())}

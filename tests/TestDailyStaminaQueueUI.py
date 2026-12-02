@@ -17,6 +17,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QEnterEvent, QMouseEvent, QPalette
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
 
+from plugins.daily_stamina.config_io import CONFIG_WRITER
 from plugins.daily_stamina.task import DailyStaminaTask
 from plugins.daily_stamina.ui import DailyStaminaPage, QueueEditor
 
@@ -246,7 +247,8 @@ class TestDailyStaminaQueueUI(unittest.TestCase):
         self.add_tasks(2)
         self.editor.rows[0].target_combo.setCurrentText("弧盘经验")
         self.editor.rows[0].count_box.setValue(5)
-        self.editor.move_task(self.queue()[1]["id"], -1)
+        # 预置已保存的倒序配置, 拖拽交互本身由独立的拖拽测试覆盖。
+        self.task.config["任务队列"] = list(reversed(self.queue()))
         self.drain_events()
         saved = deepcopy(self.queue())
         reopened = self.make_page()
@@ -271,7 +273,7 @@ class TestDailyStaminaQueueUI(unittest.TestCase):
             try:
                 self.editor._save_timer.stop()
                 self.editor._save_config()
-                self.editor._save_worker.submit(lambda: None).result(timeout=3)
+                CONFIG_WRITER.submit(lambda: None).result(timeout=3)
                 self.assertEqual(json.loads(path.read_text("utf-8"))["任务队列"], expected)
             finally:
                 self.task.config = original

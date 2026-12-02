@@ -21,11 +21,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .config_io import CONFIG_WRITER, save_config
+from .config_io import save_config
 from .queue import (
     CATEGORY_DOMAIN,
     CATEGORY_OPTIONS,
-    CATEGORY_PILGRIMAGE,
     CONF_QUEUE,
     MATERIAL_KINDS,
     new_queue_item,
@@ -310,7 +309,6 @@ class QueueEditor(QWidget):
         self._drag_scroll_timer = QTimer(self)
         self._drag_scroll_timer.setInterval(30)
         self._drag_scroll_timer.timeout.connect(self._auto_scroll_drag)
-        self._save_worker = CONFIG_WRITER
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(150)
@@ -398,19 +396,6 @@ class QueueEditor(QWidget):
     def bind_scroll_area(self, area):
         """保存拖拽位置判断和边缘滚动所需的滚动区域。"""
         self.scroll_area = area
-
-    def move_task(self, item_id, delta):
-        if not self.isEnabled():
-            return
-        self.finish_drag(commit=False)
-        items = deepcopy(self.config.get(CONF_QUEUE, []))
-        index = next((i for i, item in enumerate(items) if item["id"] == item_id), -1)
-        destination = index + delta
-        if index < 0 or not 0 <= destination < len(items):
-            return
-        items[index], items[destination] = items[destination], items[index]
-        self._store_items(items)
-        self.update_config()
 
     def remove_task(self, item_id):
         if not self.isEnabled():
@@ -655,8 +640,6 @@ class QueueTaskDetail(TaskDetail):
 class DailyStaminaPage(TasksPage):
     """保留现有双栏布局的任务队列页面。"""
 
-    # 仅声明显示分组, 保留配置和计划任务使用的标识。
-    navigation_section = "game"
     state_name = "tasks_page_daily_stamina_queue"
 
     def __init__(self, task, parent=None):

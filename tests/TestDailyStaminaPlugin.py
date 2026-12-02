@@ -5,7 +5,6 @@ import shutil
 import sys
 import tempfile
 import unittest
-from collections import Counter
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,12 +18,10 @@ from ok.core.task_manager import TaskManager
 from ok.util.config import Config
 
 from plugins.daily_stamina.planner import (
-    REWARD_COST,
     Progress,
     ProgressStore,
     Reward,
     game_day,
-    next_reward,
 )
 from plugins.daily_stamina.queue import new_queue_item
 from plugins.daily_stamina.task import DailyStaminaTask
@@ -33,69 +30,7 @@ from src.tasks.AnomalyTask import AnomalyTask
 DAY = "2026-12-01"
 
 
-def consume(stamina, progress, day=DAY):
-    """模拟成功领取, 返回实际消耗的体力和分配结果。"""
-    rewards = []
-    while reward := next_reward(stamina, day, 4, progress):
-        rewards.append(reward)
-        stamina -= reward.units * REWARD_COST
-        progress = replace(progress, pending=reward).confirmed()
-    return stamina, progress, rewards
-
-
-class TestDailyStaminaPlanner(unittest.TestCase):
-    def test_ability_requires_eighty_stamina_and_is_always_double(self):
-        for stamina in (0, 39, 40, 79):
-            with self.subTest(stamina=stamina):
-                self.assertIsNone(next_reward(stamina, DAY, 4, Progress()))
-        self.assertEqual(next_reward(80, DAY, 4, Progress()), Reward(DAY, "ability", 4, 2))
-
-    def test_full_240_stamina_matches_requested_ratio(self):
-        remaining, progress, rewards = consume(240, Progress())
-        resources = Counter()
-        for reward in rewards:
-            if reward.kind == "resource":
-                resources[reward.target_id] += reward.units
-        self.assertEqual(resources, {1: 1, 2: 1, 3: 2})
-        self.assertEqual([reward.units for reward in rewards if reward.kind == "ability"], [2])
-        self.assertEqual((remaining, progress.ability_day, progress.cursor), (0, DAY, 0))
-
-    def test_same_day_rerun_skips_ability_and_next_day_claims_once(self):
-        _, progress, _ = consume(240, Progress())
-        _, progress, rewards = consume(160, progress)
-        self.assertTrue(all(reward.kind == "resource" for reward in rewards))
-        _, progress, rewards = consume(80, progress, "2026-12-02")
-        self.assertEqual(rewards, [Reward("2026-12-02", "ability", 4, 2)])
-        self.assertEqual(progress.ability_day, "2026-12-02")
-
-    def test_rounding_carries_across_runs_and_days(self):
-        progress = Progress(ability_day=DAY)
-        totals = Counter()
-        for index in range(12):
-            day = f"2026-12-{index + 1:02d}"
-            progress = replace(progress, ability_day=day)
-            _, progress, rewards = consume(40, progress, day)
-            totals[rewards[0].target_id] += 1
-        self.assertEqual(totals, {1: 3, 2: 3, 3: 6})
-
-    def test_rewards_never_exceed_available_stamina(self):
-        for stamina in range(401):
-            remaining, _, rewards = consume(stamina, Progress())
-            self.assertGreaterEqual(remaining, 0)
-            self.assertEqual(remaining + sum(reward.units * 40 for reward in rewards), stamina)
-            if stamina >= 80:
-                self.assertLess(remaining, 40)
-            else:
-                self.assertEqual(rewards, [])
-
-    def test_adjacent_coin_rewards_use_one_double_claim(self):
-        reward = next_reward(80, DAY, 1, Progress(ability_day=DAY, cursor=3))
-        self.assertEqual(reward, Reward(DAY, "resource", 3, 2))
-
-    def test_unresolved_claim_blocks_another_reward(self):
-        with self.assertRaises(ValueError):
-            next_reward(240, DAY, 1, Progress(pending=Reward(DAY, "ability", 1, 2)))
-
+class TestDailyStaminaGameDay(unittest.TestCase):
     def test_server_day_changes_at_configured_reset_hour(self):
         before = datetime(2026, 12, 1, 20, 59, tzinfo=UTC)
         after = datetime(2026, 12, 1, 21, 0, tzinfo=UTC)
@@ -114,14 +49,14 @@ class TestDailyStaminaProgress(unittest.TestCase):
 
     def test_pending_and_confirmed_records_survive_reload(self):
         self.assertEqual(self.store.load(), Progress())
-        pending = Progress(cursor=2, pending=Reward(DAY, "ability", 5, 2))
+        pending = Progress(pending=Reward(DAY, "ability", 5, 1, "material"))
         self.store.save(pending)
         self.assertEqual(self.store.load(), pending)
         self.store.save(pending.confirmed())
-        self.assertEqual(self.store.load(), Progress(ability_day=DAY, cursor=2))
+        self.assertEqual(self.store.load(), Progress(queue_day=DAY, queue_counts={"material": 1}))
 
     def test_corrupt_record_is_not_reset_to_unclaimed(self):
-        for payload in ("{", "[]", '{"version": 2}', '{"version": 1, "cursor": true}'):
+        for payload in ("{", "[]", '{"version": 2}', '{"version": 4, "pending": false}'):
             with self.subTest(payload=payload):
                 self.store.path.write_text(payload, encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "记录损坏"):
@@ -129,13 +64,13 @@ class TestDailyStaminaProgress(unittest.TestCase):
                 self.assertEqual(self.store.path.read_text(encoding="utf-8"), payload)
 
     def test_invalid_pending_record_is_rejected(self):
-        progress = Progress(pending=Reward(DAY, "ability", 1, 1))
-        self.store.path.write_text(json.dumps({"version": 1, **asdict(progress)}), encoding="utf-8")
+        progress = Progress(pending=Reward(DAY, "ability", 1, 0, "material"))
+        self.store.path.write_text(json.dumps({"version": 4, **asdict(progress)}), encoding="utf-8")
         with self.assertRaises(ValueError):
             self.store.load()
 
     def test_failed_atomic_save_preserves_previous_record(self):
-        previous = Progress(ability_day=DAY)
+        previous = Progress(queue_day=DAY, queue_counts={"material": 1})
         self.store.save(previous)
         with patch("plugins.daily_stamina.planner.os.replace", side_effect=OSError("disk error")):
             with self.assertRaises(OSError):
@@ -190,7 +125,6 @@ class TestDailyStaminaTask(unittest.TestCase):
     def test_complete_run_preserves_settings_and_records_each_claim(self):
         task = self.task
         original_config = task.config
-        task.config[task.CONF_ABILITY_ID] = 4
         # 实际按用户显示的队列顺序执行, 不采用固定分配。
         items = []
         for target, double in (
@@ -220,7 +154,7 @@ class TestDailyStaminaTask(unittest.TestCase):
         self.assertEqual(len(claimed), 5)
         self.assertTrue(all(kind == task.TASK_EXP_COIN for kind, _, _ in claimed[1:]))
         self.assertIs(task.config, original_config)
-        self.assertEqual(task.config[task.CONF_ABILITY_ID], 4)
+        self.assertEqual(task.config[task.CONF_QUEUE], items)
         self.assertEqual(
             self.store.load(),
             Progress(queue_day=DAY, queue_counts={item["id"]: 1 for item in items}),
@@ -229,7 +163,7 @@ class TestDailyStaminaTask(unittest.TestCase):
     def test_failed_entry_and_cancellation_restore_original_config(self):
         task = self.task
         original_config = task.config
-        reward = Reward(DAY, "ability", 2, 2)
+        reward = Reward(DAY, "ability", 2, 2, "material")
         task.enter_anomaly.return_value = False
         self.assertFalse(task._run_reward(reward, 80))
         self.assertIs(task.config, original_config)
@@ -239,7 +173,33 @@ class TestDailyStaminaTask(unittest.TestCase):
         self.assertIs(task.config, original_config)
         self.assertEqual(self.store.load(), Progress())
 
-    def test_insufficient_stamina_does_not_start_a_single_ability_claim(self):
+    def test_preclaim_stop_and_restart_preserve_remaining_daily_count(self):
+        """战斗开始时停止不增加完成次数, 重启只执行当天剩余次数。"""
+        for completed in (0, 1):
+            with self.subTest(completed=completed):
+                item = new_queue_item()
+                item.update(target="异能升级材料", target_id=2, count=2)
+                counts = {item["id"]: completed} if completed else {}
+                progress = Progress(queue_day=DAY, queue_counts=counts)
+                self.store.save(progress)
+                task = FakeDailyStaminaTask(self.store)
+                task.config[task.CONF_QUEUE] = [item]
+                task.get_stamina = Mock(return_value=1000)
+                task.combat_once.side_effect = TaskDisabledException()
+
+                with self.assertRaises(TaskDisabledException):
+                    task.do_run()
+                self.assertEqual(self.store.load(), progress)
+
+                # 用成功领取替换游戏操作, 验证实际调度次数和最终持久化记录。
+                task.do_combat_and_claim = Mock(
+                    side_effect=lambda double: task.claim_with_tracking(lambda: True)
+                )
+                self.assertTrue(task.do_run())
+                self.assertEqual(task.do_combat_and_claim.call_count, 2 - completed)
+                self.assertEqual(self.store.load().queue_counts[item["id"]], 2)
+
+    def test_insufficient_stamina_does_not_start_configured_double_claim(self):
         item = new_queue_item()
         item.update(target="异能升级材料", double=True)
         self.task.config[self.task.CONF_QUEUE] = [item]
@@ -248,14 +208,14 @@ class TestDailyStaminaTask(unittest.TestCase):
         self.task.enter_anomaly.assert_not_called()
         self.assertEqual(self.store.load(), Progress())
 
-    def test_empty_queue_never_spends_stamina_or_runs_legacy_plan(self):
+    def test_empty_queue_never_reads_stamina(self):
         self.task.get_stamina = Mock()
         self.assertIsNone(self.task.do_run())
         self.task.get_stamina.assert_not_called()
         self.task.enter_anomaly.assert_not_called()
 
     def test_pending_requires_user_resolution_and_does_not_read_game(self):
-        self.store.save(Progress(pending=Reward(DAY, "ability", 2, 2)))
+        self.store.save(Progress(pending=Reward(DAY, "ability", 2, 1, "material")))
         self.task.get_stamina = Mock()
         with self.assertRaisesRegex(ValueError, "尚未确认"):
             self.task.do_run()
@@ -263,11 +223,11 @@ class TestDailyStaminaTask(unittest.TestCase):
 
     def test_explicit_recovery_updates_only_the_interrupted_reward(self):
         for resolution, expected in (
-            (self.task.RESULT_CLAIMED, Progress(ability_day=DAY)),
+            (self.task.RESULT_CLAIMED, Progress(queue_day=DAY, queue_counts={"material": 1})),
             (self.task.RESULT_NOT_CLAIMED, Progress()),
         ):
             with self.subTest(resolution=resolution):
-                self.task._progress = Progress(pending=Reward(DAY, "ability", 2, 2))
+                self.task._progress = Progress(pending=Reward(DAY, "ability", 2, 1, "material"))
                 self.task.config[self.task.CONF_PENDING_RESULT] = resolution
                 self.task._resolve_pending()
                 self.assertEqual(self.store.load(), expected)
@@ -278,7 +238,7 @@ class TestDailyStaminaTask(unittest.TestCase):
     def prepare_claim(self):
         """替换单倍、双倍按钮和结果界面的识别行为。"""
         task = self.task
-        task._active_reward = Reward(DAY, "ability", 2, 2)
+        task._active_reward = Reward(DAY, "ability", 2, 2, "material")
         single = SimpleNamespace(x=10, width=5, copy=Mock(return_value="single"))
         double = SimpleNamespace(x=30, width=5, copy=Mock(return_value="double"))
         task.retry_on_action = Mock(return_value=[single, double])
@@ -293,15 +253,15 @@ class TestDailyStaminaTask(unittest.TestCase):
         )
         self.assertTrue(self.task.do_combat_and_claim(True))
         self.task.operate_click.assert_called_once_with("double")
-        self.assertEqual(self.store.load(), Progress(ability_day=DAY))
+        self.assertEqual(self.store.load(), Progress(queue_day=DAY, queue_counts={"material": 1}))
 
     def test_uncertain_result_remains_pending_after_restart(self):
         self.prepare_claim()
         self.task.find_confirm.return_value = False
         with self.assertRaisesRegex(ValueError, "无法确认"):
             self.task.do_combat_and_claim(True)
-        self.assertEqual(self.store.load().pending, Reward(DAY, "ability", 2, 2))
-        self.assertEqual(self.store.load().ability_day, "")
+        self.assertEqual(self.store.load().pending, Reward(DAY, "ability", 2, 2, "material"))
+        self.assertEqual(self.store.load().queue_counts, {})
 
     def test_save_failure_prevents_claim_click(self):
         self.prepare_claim()
@@ -317,20 +277,6 @@ class TestDailyStaminaTask(unittest.TestCase):
         self.task.operate_click.assert_not_called()
         self.assertEqual(self.store.load(), Progress())
 
-    def test_ability_claim_across_reset_is_assigned_to_actual_claim_day(self):
-        self.prepare_claim()
-        self.task.current_game_day.return_value = "2026-12-02"
-        self.assertTrue(self.task.do_combat_and_claim(True))
-        self.assertEqual(self.store.load().ability_day, "2026-12-02")
-
-    def test_resource_claim_across_reset_waits_for_new_daily_ability(self):
-        self.prepare_claim()
-        self.task._progress = Progress(ability_day=DAY)
-        self.task._active_reward = Reward(DAY, "resource", 3, 1)
-        self.task.current_game_day.return_value = "2026-12-02"
-        self.assertFalse(self.task.do_combat_and_claim(False))
-        self.task.operate_click.assert_not_called()
-
     def test_queue_claim_across_reset_does_not_preempt_new_top_priority(self):
         self.prepare_claim()
         self.task._active_reward = Reward(DAY, "resource", 3, 1, "lower-priority")
@@ -340,7 +286,10 @@ class TestDailyStaminaTask(unittest.TestCase):
         self.assertEqual(self.store.load(), Progress())
 
     def test_plugin_manifest_loads_task_with_isolated_relative_imports(self):
-        folder = Path(__file__).resolve().parents[1] / "plugins" / "daily_stamina"
+        # 从临时副本加载, 清理时不移除其他测试已经引用的源目录模块。
+        source = Path(__file__).resolve().parents[1] / "plugins" / "daily_stamina"
+        folder = Path(self.temporary.name) / "daily_stamina"
+        shutil.copytree(source, folder, ignore=shutil.ignore_patterns("__pycache__"))
         manifest = validate_plugin_manifest(
             json.loads((folder / "manifest.json").read_text("utf-8"))
         )
@@ -350,15 +299,16 @@ class TestDailyStaminaTask(unittest.TestCase):
         schema = SimpleNamespace(default_config={}, config_type={}, config_description={})
         task_class.setup_config(schema)
         self.assertNotIn(AnomalyTask.CONF_STAMINA_TARGET, schema.default_config)
-        self.assertEqual(schema.default_config[task_class.CONF_ABILITY_ID], 1)
+        self.assertEqual(schema.default_config[task_class.CONF_QUEUE], [])
+        self.assertNotIn(task_class.CONF_ABILITY_ID, schema.default_config)
 
-    def test_real_task_initialization_exposes_schedule_and_material_selection(self):
+    def test_real_task_initialization_exposes_schedule_and_queue_settings(self):
         # 通过真实初始化流程, 确认任务可注册到界面。
         executor = Mock()
         executor.global_config.get_config.return_value = {}
         task = DailyStaminaTask(executor=executor, app=Mock())
         self.assertTrue(task.support_schedule_task)
-        self.assertEqual(task.default_config[task.CONF_ABILITY_ID], 1)
+        self.assertEqual(task.default_config[task.CONF_QUEUE], [])
 
     def test_manifest_rename_reaches_task_through_the_real_plugin_loader(self):
         """确认只修改清单名称时, 真实加载流程中的显示名称也会同步。"""

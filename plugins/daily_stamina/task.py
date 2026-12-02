@@ -1,4 +1,4 @@
-"""复用现有异象界域操作的每日体力分配任务。"""
+"""复用现有副本流程, 按优先级执行日常队列任务。"""
 
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -62,7 +62,6 @@ class DailyStaminaTask(AnomalyTask):
         instance.default_config.update(
             {
                 cls.CONF_QUEUE: [],
-                cls.CONF_ABILITY_ID: 1,
                 cls.CONF_RESET_HOUR: 5,
                 cls.CONF_UTC_OFFSET: 8,
                 cls.CONF_PENDING_RESULT: cls.RESULT_UNKNOWN,
@@ -71,7 +70,6 @@ class DailyStaminaTask(AnomalyTask):
         instance.config_type.update(
             {
                 cls.CONF_QUEUE: {"hidden": True},
-                cls.CONF_ABILITY_ID: {"hidden": True, "min": 1, "max": 5},
                 cls.CONF_RESET_HOUR: {"min": 0, "max": 23},
                 cls.CONF_UTC_OFFSET: {"min": -12, "max": 14},
                 cls.CONF_PENDING_RESULT: {
@@ -83,7 +81,6 @@ class DailyStaminaTask(AnomalyTask):
         instance.config_description.update(
             {
                 cls.CONF_QUEUE: "按列表从上到下执行, 新增任务默认为甲硬币1次",
-                cls.CONF_ABILITY_ID: "异能升级材料列表中的第几项 (1-5), 每天双倍领取一次",
                 cls.CONF_RESET_HOUR: "按服务器时区计算新的一天, 请按账号区服设置 (0-23)",
                 cls.CONF_UTC_OFFSET: "服务器相对UTC的小时差, 中国区可设为8",
                 cls.CONF_PENDING_RESULT: (
@@ -301,16 +298,9 @@ class DailyStaminaTask(AnomalyTask):
     def claim_with_tracking(self, claim):
         """各分类共用同一套领取事务, 结果不明时不自动再次领取。"""
         reward = replace(self._active_reward, day=self.current_game_day())
-        if reward.task_id and reward.day != self._active_reward.day:
+        # 所有实际执行的奖励都来自队列, 跨日时重新按当天优先级规划。
+        if reward.day != self._active_reward.day:
             self.log_warning("已跨每日重置时间, 本次停止领取; 再次运行会从队列顶部开始")
-            return False
-        if (
-            not reward.task_id
-            and reward.kind == "resource"
-            and self._progress.ability_day != reward.day
-        ):
-            # 战斗期间跨日时, 先领取新一天的异能材料。
-            self.log_warning("已跨每日重置时间, 本次停止领取; 再次运行会先领取异能材料")
             return False
         pending_progress = replace(self._progress, pending=reward)
         self._progress_store.save(pending_progress)
