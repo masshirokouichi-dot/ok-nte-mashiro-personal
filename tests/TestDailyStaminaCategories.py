@@ -10,7 +10,7 @@ from ok import TaskDisabledException, og
 
 from plugins.daily_stamina.planner import Progress, ProgressStore, Reward
 from plugins.daily_stamina.queue import HUNTER_TARGETS, QueueItem
-from plugins.daily_stamina.runners import QueueHunterRunner, QueuePilgrimageRunner
+from plugins.daily_stamina.runners import QueueHunterRunner
 from plugins.daily_stamina.task import DailyStaminaTask
 from tests.TestDailyStaminaPlugin import FakeDailyStaminaTask
 
@@ -75,10 +75,10 @@ class TestDailyStaminaCategories(unittest.TestCase):
         items = [
             QueueItem("coin"),
             QueueItem("hunter", HUNTER_TARGETS[1], category="追猎"),
-            QueueItem("pilgrimage", "Good Boy Stamp", category="巡礼"),
+            QueueItem("material", "异能升级材料", target_id=2),
         ]
         self.task.config[self.task.CONF_QUEUE] = [asdict(item) for item in items]
-        self.task.get_stamina = Mock(side_effect=[160, 120, 60])
+        self.task.get_stamina = Mock(side_effect=[140, 100, 40])
         claimed = []
 
         def run(reward, stamina):
@@ -91,25 +91,66 @@ class TestDailyStaminaCategories(unittest.TestCase):
         self.assertEqual(claimed, [
             ("coin", "resource", 40),
             ("hunter", "hunter", 60),
-            ("pilgrimage", "pilgrimage", 60),
+            ("material", "ability", 40),
         ])
         self.assertEqual(self.store.load().queue_counts, {item.id: 1 for item in items})
 
-    def test_exhausted_pilgrimage_is_skipped_without_claiming_or_completing_it(self):
-        items = [QueueItem("weekly", "Good Boy Stamp", category="巡礼"), QueueItem("coin")]
+    def test_legacy_pilgrimage_is_removed_without_spending_or_resetting_other_progress(self):
+        # 完了済みの行と残り回数を含め, 巡礼の削除後も進捗を引き継ぐ。
+        items = [
+            QueueItem("done", "角色经验"),
+            QueueItem("weekly", "Good Boy Stamp", category="巡礼"),
+            QueueItem("coin", count=2),
+            QueueItem("hunter", HUNTER_TARGETS[0], category="追猎"),
+        ]
         self.task.config[self.task.CONF_QUEUE] = [asdict(item) for item in items]
-        self.task.get_stamina = Mock(return_value=100)
+        self.store.save(Progress(queue_day=DAY, queue_counts={"done": 1, "coin": 1}))
+        self.task.get_stamina = Mock(side_effect=[100, 60])
+        claimed = []
 
         def run(reward, stamina):
-            if reward.kind == "pilgrimage":
-                return None
+            claimed.append(reward.task_id)
             self.task._active_reward = reward
             return self.task.claim_with_tracking(lambda: True)
 
         self.task._run_reward = Mock(side_effect=run)
         self.assertTrue(self.task.do_run())
-        self.assertEqual(self.store.load().queue_counts, {"coin": 1})
-        self.assertEqual(self.task._run_reward.call_count, 2)
+        self.assertEqual(claimed, ["coin", "hunter"])
+        self.assertEqual(self.store.load().queue_counts, {"done": 1, "coin": 2, "hunter": 1})
+        self.assertEqual(
+            self.task.config[self.task.CONF_QUEUE],
+            [asdict(item) for item in items if item.id != "weekly"],
+        )
+
+    def test_removed_pilgrimage_pending_still_requires_and_accepts_explicit_resolution(self):
+        pending = Reward(DAY, "pilgrimage", 1, 1, "weekly", "Good Boy Stamp")
+        original = Progress(pending=pending, queue_day=DAY, queue_counts={"coin": 1})
+        self.store.save(original)
+        self.task.get_stamina = Mock()
+
+        with self.assertRaisesRegex(ValueError, "尚未确认"):
+            self.task.do_run()
+        self.task.get_stamina.assert_not_called()
+        self.assertEqual(self.store.load(), original)
+
+        self.task.config[self.task.CONF_PENDING_RESULT] = self.task.RESULT_NOT_CLAIMED
+        self.assertIsNone(self.task.do_run())
+        self.assertEqual(self.store.load(), Progress(queue_day=DAY, queue_counts={"coin": 1}))
+        self.task.get_stamina.assert_not_called()
+
+    def test_removed_pilgrimage_reward_cannot_start_a_runner(self):
+        self.task.create_runner = Mock()
+        original_config = self.task.config
+        reward = Reward(DAY, "pilgrimage", 1, 1, "weekly", "Good Boy Stamp")
+
+        with self.assertRaises(ValueError):
+            self.task._run_reward(reward, 60)
+
+        self.task.create_runner.assert_not_called()
+        self.task.enter_anomaly.assert_not_called()
+        self.assertIs(self.task.config, original_config)
+        self.assertIsNone(self.task._active_reward)
+        self.assertEqual(self.store.load(), Progress())
 
     def make_hunter(self):
         """替换入场操作和宝箱检测, 只执行真实的领奖保护逻辑。"""
@@ -157,59 +198,15 @@ class TestDailyStaminaCategories(unittest.TestCase):
         self.assertEqual(self.store.load().pending, reward)
         self.assertEqual(self.store.load().queue_counts, {})
 
-    def make_pilgrimage(self, remaining=3):
-        """通过预设值代替读取界面上的每周次数, 验证领奖记录的持久化。"""
-        runner = object.__new__(QueuePilgrimageRunner)
-        runner.owner = self.task
-        for name in ("info_set", "resolve_targets", "open_target_list", "enter_target_from_list"):
-            setattr(runner, name, Mock())
-        runner.read_remaining_attempts = Mock(return_value=remaining)
-
-        def enter(action):
-            action()
-            return True
-
-        runner.retry_full_entry = Mock(side_effect=enter)
-        runner.run_target_combat = Mock(return_value=True)
-        runner.exit_target = Mock(return_value=True)
-        runner.box_of_screen = Mock(return_value="box")
-        runner.find_confirm = Mock(return_value=True)
-        runner.retry_on_action = Mock(side_effect=lambda action: action())
-        runner.wait_click_confirm = Mock(side_effect=lambda **kwargs: self.assertEqual(
-            self.store.load().pending.kind, "pilgrimage"
-        ))
-        runner.wait_until = Mock(side_effect=lambda condition, **kwargs: condition())
-        return runner
-
-    def test_pilgrimage_checks_weekly_remaining_and_records_after_result_buttons(self):
-        reward = Reward(DAY, "pilgrimage", 1, 1, "weekly", "Good Boy Stamp")
-        self.task._active_reward = reward
-        runner = self.make_pilgrimage()
-        self.assertTrue(runner.run_once(reward))
-        runner.enter_target_from_list.assert_called_once_with("Good Boy Stamp")
-        self.assertEqual(self.store.load().queue_counts, {"weekly": 1})
-        self.assertIsNone(self.store.load().pending)
-
-    def test_pilgrimage_with_no_weekly_rewards_does_not_enter_or_spend(self):
-        reward = Reward(DAY, "pilgrimage", 1, 1, "weekly", "Good Boy Stamp")
-        runner = self.make_pilgrimage(remaining=0)
-        self.assertIsNone(runner.run_once(reward))
-        runner.enter_target_from_list.assert_not_called()
-        runner.run_target_combat.assert_not_called()
-        self.assertEqual(self.store.load(), Progress())
-
     def test_real_runner_initialization_keeps_normal_task_configs_independent(self):
         executor = Mock()
         executor.global_config.get_config.return_value = {}
         owner = DailyStaminaTask(executor=executor, app=Mock())
         owner.config = {"unrelated": "keep"}
         hunter = owner.create_runner("hunter")
-        pilgrimage = owner.create_runner("pilgrimage")
         self.assertIsInstance(hunter, QueueHunterRunner)
-        self.assertIsInstance(pilgrimage, QueuePilgrimageRunner)
         self.assertIs(owner.create_runner("hunter"), hunter)
         self.assertIsNot(hunter.config, owner.config)
-        self.assertIsNot(pilgrimage.config, owner.config)
         self.assertEqual(owner.config, {"unrelated": "keep"})
 
 

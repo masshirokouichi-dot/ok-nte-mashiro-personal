@@ -10,7 +10,7 @@ from plugins.daily_stamina.planner import Progress, ProgressStore, Reward
 from plugins.daily_stamina.queue import (
     CATEGORY_DOMAIN,
     CATEGORY_HUNTER,
-    CATEGORY_PILGRIMAGE,
+    CATEGORY_OPTIONS,
     HUNTER_TARGETS,
     QueueItem,
     new_queue_item,
@@ -132,19 +132,31 @@ class TestDailyStaminaQueue(unittest.TestCase):
         item = normalize_queue([old])[0]
         self.assertEqual((item.id, item.category, item.target), ("old", CATEGORY_DOMAIN, "角色经验"))
 
-    def test_hunter_and_pilgrimage_use_sixty_stamina_and_keep_target_names(self):
-        for category, target, kind in (
-            (CATEGORY_HUNTER, HUNTER_TARGETS[1], "hunter"),
-            (CATEGORY_PILGRIMAGE, "Good Boy Stamp", "pilgrimage"),
-        ):
-            with self.subTest(category=category):
-                items = [QueueItem("boss", target, category=category), QueueItem("coin")]
-                self.assertIsNone(next_queue_reward(59, DAY, items, Progress()))
-                reward = next_queue_reward(60, DAY, items, Progress())
-                self.assertEqual((reward.kind, reward.target_name), (kind, target))
-                self.assertEqual(reward.stamina_cost, 60)
-                self.assertEqual(replace(Progress(), pending=reward).confirmed().queue_counts,
-                                 {"boss": 1})
+    def test_hunter_uses_sixty_stamina_and_keeps_target_name(self):
+        target = HUNTER_TARGETS[1]
+        items = [QueueItem("boss", target, category=CATEGORY_HUNTER), QueueItem("coin")]
+        self.assertIsNone(next_queue_reward(59, DAY, items, Progress()))
+        reward = next_queue_reward(60, DAY, items, Progress())
+        self.assertEqual((reward.kind, reward.target_name), ("hunter", target))
+        self.assertEqual(reward.stamina_cost, 60)
+        self.assertEqual(replace(Progress(), pending=reward).confirmed().queue_counts, {"boss": 1})
+
+    def test_legacy_pilgrimage_rows_are_removed_without_replacing_other_rows(self):
+        first = QueueItem("material", "异能升级材料", count=2, target_id=3)
+        last = QueueItem("hunter", HUNTER_TARGETS[0], count=3, category=CATEGORY_HUNTER)
+        weekly = {"id": "weekly", "category": "巡礼", "target": "Good Boy Stamp", "count": 1}
+        saved = [asdict(first), weekly, asdict(last)]
+
+        self.assertEqual(CATEGORY_OPTIONS, (CATEGORY_DOMAIN, CATEGORY_HUNTER))
+        self.assertEqual(normalize_queue(saved), [first, last])
+        self.assertEqual(saved[1], weekly)
+        self.assertEqual(normalize_queue([weekly]), [])
+
+    def test_removed_category_cannot_be_planned_even_without_normalization(self):
+        # 古い呼び出し元が検証を省いても, 巡礼の実行計画は作成しない。
+        legacy = QueueItem("weekly", "Good Boy Stamp", category="巡礼")
+        with self.assertRaises(ValueError):
+            next_queue_reward(240, DAY, [legacy], Progress())
 
     def test_new_domain_material_types_keep_material_index_and_cost(self):
         for target, kind, identifier in (("弧盘突破材料", "arc", 5), ("空幕", "console", 6)):
@@ -160,7 +172,6 @@ class TestDailyStaminaQueue(unittest.TestCase):
             {"category": "不存在"},
             {"category": CATEGORY_HUNTER},
             {"category": CATEGORY_DOMAIN, "target": HUNTER_TARGETS[0]},
-            {"category": CATEGORY_PILGRIMAGE, "target": ""},
             {"category": CATEGORY_HUNTER, "target": HUNTER_TARGETS[0], "double": True},
         ):
             with self.subTest(changes=changes):
@@ -286,7 +297,7 @@ class TestDailyStaminaQueueStore(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "记录损坏"):
                     self.store.load()
 
-    def test_new_dungeon_pending_can_be_recovered_after_reload(self):
+    def test_hunter_and_legacy_pilgrimage_pending_can_be_recovered_after_reload(self):
         for kind, name in (("hunter", HUNTER_TARGETS[0]), ("pilgrimage", "Good Boy Stamp")):
             with self.subTest(kind=kind):
                 pending = Reward(DAY, kind, 1, 1, "boss", name)

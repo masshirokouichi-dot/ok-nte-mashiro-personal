@@ -13,22 +13,19 @@ from .planner import REWARD_COST, Progress, Reward
 CONF_QUEUE = "任务队列"
 CATEGORY_DOMAIN = "界域"
 CATEGORY_HUNTER = "追猎"
-CATEGORY_PILGRIMAGE = "巡礼"
-CATEGORY_OPTIONS = (CATEGORY_DOMAIN, CATEGORY_HUNTER, CATEGORY_PILGRIMAGE)
+CATEGORY_OPTIONS = (CATEGORY_DOMAIN, CATEGORY_HUNTER)
 TARGET_OPTIONS = ("甲硬币", "角色经验", "弧盘经验", "异能升级材料", "弧盘突破材料", "空幕")
 RESOURCE_TARGETS = {"角色经验": 1, "弧盘经验": 2, "甲硬币": 3}
 MATERIAL_KINDS = {"异能升级材料": "ability", "弧盘突破材料": "arc", "空幕": "console"}
 HUNTER_TARGETS = tuple(AnomalyHunter.HUNTER_TARGETS)
 
 
-def target_options(category: str, pilgrimage_targets=()) -> tuple[str, ...]:
-    """从现有任务的元数据获取巡礼选项, 不在界面线程读取文件。"""
+def target_options(category: str) -> tuple[str, ...]:
+    """日常キューで選択できる界域と追猎の対象を返す。"""
     if category == CATEGORY_DOMAIN:
         return TARGET_OPTIONS
     if category == CATEGORY_HUNTER:
         return HUNTER_TARGETS
-    if category == CATEGORY_PILGRIMAGE:
-        return tuple(pilgrimage_targets)
     raise ValueError("未知的体力本分类")
 
 
@@ -50,7 +47,7 @@ def new_queue_item() -> dict:
 
 
 def normalize_queue(raw) -> list[QueueItem]:
-    """在执行输入前拒绝损坏配置, 不擅自改成其他奖励。"""
+    """廃止した巡礼行を除去し, 残りの行を実行前に検証する。"""
     if not isinstance(raw, list):
         raise ValueError("任务队列必须是列表")
     items = []
@@ -59,6 +56,9 @@ def normalize_queue(raw) -> list[QueueItem]:
     for index, value in enumerate(raw, 1):
         if not isinstance(value, dict) or set(value) - fields:
             raise ValueError(f"第{index}条任务格式错误")
+        # 旧版の巡礼行だけを除外し, 他の行の順序と進捗用 ID は維持する。
+        if value.get("category") == "巡礼":
+            continue
         identifier = value.get("id")
         if (
             not isinstance(identifier, str)
@@ -77,7 +77,7 @@ def normalize_queue(raw) -> list[QueueItem]:
         if (
             not isinstance(target, str)
             or not target.strip()
-            or (category != CATEGORY_PILGRIMAGE and target not in valid_targets)
+            or target not in valid_targets
         ):
             raise ValueError(f"第{index}条任务的奖励目标无效")
         if type(count) is not int or not 1 <= count <= 999:
@@ -108,16 +108,16 @@ def next_queue_reward(
     date.fromisoformat(day)
     counts = progress.queue_counts if progress.queue_day == day else {}
     for item in items:
+        if item.category not in CATEGORY_OPTIONS:
+            raise ValueError("日常队列仅支持界域和追猎")
         if counts.get(item.id, 0) >= item.count:
             continue
-        if item.category != CATEGORY_DOMAIN:
+        if item.category == CATEGORY_HUNTER:
             if stamina < 60:
                 return None
-            if item.category == CATEGORY_HUNTER:
-                return Reward(
-                    day, "hunter", HUNTER_TARGETS.index(item.target) + 1, 1, item.id, item.target
-                )
-            return Reward(day, "pilgrimage", 1, 1, item.id, item.target)
+            return Reward(
+                day, "hunter", HUNTER_TARGETS.index(item.target) + 1, 1, item.id, item.target
+            )
         units = 2 if item.double else 1
         if stamina < units * REWARD_COST:
             return None

@@ -220,28 +220,45 @@ class TestDailyStaminaQueueUI(unittest.TestCase):
         self.assertFalse(row.material_box.isVisible())
         row.target_combo.setCurrentText("无首铁驭")
         self.assertEqual(self.queue()[0]["target"], "无首铁驭")
-        row.category_combo.setCurrentText("巡礼")
-        self.assertEqual(self.queue()[0]["category"], "巡礼")
-        self.assertEqual(row.target_combo.currentData(), "Good Boy Stamp")
-        row.target_combo.setCurrentIndex(1)
-        self.assertEqual(self.queue()[0]["target"], "Eternal Memory")
         row.category_combo.setCurrentText("界域")
         row.target_combo.setCurrentText("空幕")
         row.material_box.setValue(6)
         self.assertEqual(self.queue()[0]["target_id"], 6)
 
-    def test_translated_pilgrimage_label_keeps_original_target_key(self):
-        translations = {"Good Boy Stamp": "墨菲克斯", "Eternal Memory": "讨债人"}
+    def test_translated_hunter_label_keeps_original_target_key(self):
+        translations = {"音霸魔王": "Translated Hunter"}
         self.runtime_app.tr.side_effect = lambda value: translations.get(value, value)
         self.add_tasks(1)
         row = self.editor.rows[0]
-        row.category_combo.setCurrentText("巡礼")
-        self.assertEqual(row.target_combo.currentText(), "墨菲克斯")
-        self.assertEqual(self.queue()[0]["target"], "Good Boy Stamp")
+        row.category_combo.setCurrentText("追猎")
+        self.assertEqual(row.target_combo.currentText(), "Translated Hunter")
+        self.assertEqual(self.queue()[0]["target"], "音霸魔王")
         reopened = self.make_page()
         restored = reopened.detail.form.rows[0]
-        self.assertEqual(restored.target_combo.currentData(), "Good Boy Stamp")
-        self.assertEqual(restored.target_combo.currentText(), "墨菲克斯")
+        self.assertEqual(restored.target_combo.currentData(), "音霸魔王")
+        self.assertEqual(restored.target_combo.currentText(), "Translated Hunter")
+
+    def test_legacy_pilgrimage_rows_disappear_without_changing_remaining_tasks(self):
+        self.add_tasks(2)
+        self.editor.rows[0].target_combo.setCurrentText("异能升级材料")
+        self.editor.rows[0].material_box.setValue(2)
+        self.editor.rows[0].count_box.setValue(3)
+        expected = deepcopy(self.queue())
+        weekly = {
+            "id": "weekly", "category": "巡礼", "target": "Good Boy Stamp", "count": 1,
+        }
+        # 旧設定の巡礼行だけを取り除き, 残った行の入力値はそのまま表示する。
+        dict.__setitem__(self.task.config, "任务队列", [expected[0], weekly, expected[1]])
+        self.editor.update_config()
+        self.drain_events()
+
+        self.assertEqual(self.queue(), expected)
+        self.assertEqual([row.item_id for row in self.editor.rows], [item["id"] for item in expected])
+        for row in self.editor.rows:
+            self.assertEqual(
+                [row.category_combo.itemText(index) for index in range(row.category_combo.count())],
+                ["界域", "追猎"],
+            )
 
     def test_reopened_page_restores_saved_order_and_values(self):
         self.add_tasks(2)

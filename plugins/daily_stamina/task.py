@@ -1,13 +1,12 @@
 """复用现有副本流程, 按优先级执行日常队列任务。"""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 
-from ok import CannotFindException
+from ok import CannotFindException, Logger
 from ok.util.config import Config
 from ok.util.file import get_relative_path
 
-from src.tasks.AnomalyPilgrimage import AnomalyPilgrimage
 from src.tasks.AnomalyTask import AnomalyTask
 
 from .config_io import save_config
@@ -17,6 +16,8 @@ from .queue import CONF_QUEUE, next_queue_reward, normalize_queue
 
 class DailyStaminaTask(AnomalyTask):
     """按界面中的优先级顺序, 领取每行设置次数的奖励。"""
+
+    _daily_queue_plugin = True
 
     CONF_QUEUE = CONF_QUEUE
     CONF_RESET_HOUR = "每日重置小时"
@@ -28,14 +29,13 @@ class DailyStaminaTask(AnomalyTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.description = "按列表从上到下执行, 每条任务可选择界域、追猎或巡礼及目标"
+        self.description = "按列表从上到下执行, 每条任务可选择界域或追猎及目标"
         self.support_schedule_task = True
         self.instructions = (
             "点击右上角“添加任务”, 在列表末尾添加一条甲硬币任务, 默认1次。\n"
-            "第一行选择界域、追猎或巡礼和对应目标, 第二行设置材料序号与次数。\n"
+            "第一行选择界域或追猎和对应目标, 第二行设置材料序号与次数。\n"
             "拖动任务的空白区域调整优先级, 按列表从上到下执行。\n"
             "同一天再次运行会跳过已完成的次数; 上方任务体力不足时暂停整个队列。\n"
-            "巡礼本周可领取次数耗尽时, 本次跳过该任务并继续后面的任务。\n"
             "每日重置时间与领奖中断恢复可在列表下方“更多设置”中调整。"
         )
         self._progress = Progress()
@@ -46,15 +46,19 @@ class DailyStaminaTask(AnomalyTask):
 
     @property
     def group_name(self):
-        """保留宿主设置的任务分组名称。"""
-        return getattr(self, "_group_name", None)
+        """ホストの既存の体力本グループにタスクを追加する。"""
+        return "体力本"
 
     @group_name.setter
     def group_name(self, value):
-        self._group_name = value
-        # 宿主先设置导入标识, 再将清单中的名称传到这里。
+        # 表示名はマニフェストに合わせ, グループ名には使用しない。
         if value is not None and getattr(self, "import_namespace", None):
             self.name = value
+
+    def on_create(self):
+        # クラスの参照だけでは登録せず, ホストの初期化完了後に連携する。
+        super().on_create()
+        _install_host_integration(type(self))
 
     @classmethod
     def setup_config(cls, instance, daily=False):
@@ -96,15 +100,6 @@ class DailyStaminaTask(AnomalyTask):
 
         return DailyStaminaPage(self, parent)
 
-    def pilgrimage_targets(self):
-        """复用已初始化巡礼任务的选项, 避免在界面中扫描素材文件。"""
-        task = self.get_task_by_class(AnomalyPilgrimage)
-        schema = getattr(task, "config_type", {})
-        if not isinstance(schema, dict):
-            return ()
-        values = schema.get(AnomalyPilgrimage.CONF_TARGET, {}).get("options_available", ())
-        return tuple(values) if isinstance(values, (list, tuple)) else ()
-
     def current_game_day(self):
         """真实日期使用带时区的时间对象。"""
         return game_day(
@@ -121,30 +116,28 @@ class DailyStaminaTask(AnomalyTask):
         self._progress_store = self.create_progress_store()
         self._progress = self._progress_store.load()
         self._resolve_pending()
-        # 运行期间禁用界面编辑, 固定本次执行的任务顺序。
-        items = normalize_queue(self.config.get(self.CONF_QUEUE, []))
+        # 実行前に旧版の巡礼行を除去し, 他の設定と完了記録は維持する。
+        raw = self.config.get(self.CONF_QUEUE, [])
+        items = normalize_queue(raw)
+        if len(items) != len(raw):
+            dict.__setitem__(self.config, self.CONF_QUEUE, [asdict(item) for item in items])
+            save_config(self.config).result()
         if not items:
             self.log_info("尚未添加任务, 请先点击添加任务")
             return None
         completed = False
-        unavailable = set()
         while True:
             self.sleep_check()
             day = self.current_game_day()
-            candidates = [item for item in items if item.id not in unavailable]
-            if next_queue_reward(10**9, day, candidates, self._progress) is None:
-                self.log_info(
-                    "本次可执行任务已处理, 部分巡礼任务本周次数已耗尽"
-                    if unavailable
-                    else "今日队列中的任务已全部完成"
-                )
+            if next_queue_reward(10**9, day, items, self._progress) is None:
+                self.log_info("今日队列中的任务已全部完成")
                 return True if completed else None
             self.ensure_main(check_exit=True)
             self.open_f1_domain()
             stamina = self.get_stamina()
             if stamina < 0:
                 raise CannotFindException("无法识别当前体力, 已停止分配")
-            reward = next_queue_reward(stamina, self.current_game_day(), candidates, self._progress)
+            reward = next_queue_reward(stamina, self.current_game_day(), items, self._progress)
             if reward is None:
                 self.log_info("体力不足以执行当前任务, 保留队列顺序并停止本次运行")
                 self.ensure_main(check_exit=True)
@@ -152,10 +145,6 @@ class DailyStaminaTask(AnomalyTask):
             item = next(item for item in items if item.id == reward.task_id)
             self.info_set("当前任务", f"{items.index(item) + 1}. {item.category} / {item.target}")
             result = self._run_reward(reward, stamina)
-            if result is None:
-                unavailable.add(item.id)
-                self.log_info("本周巡礼可领取次数已耗尽, 本次跳过该任务")
-                continue
             if not result:
                 return False
             completed = True
@@ -180,10 +169,13 @@ class DailyStaminaTask(AnomalyTask):
             # 按与界面保存相同的顺序消费确认标记, 仅在执行线程等待保存完成。
             save_config(self.config).result()
 
-    def _run_reward(self, reward: Reward, stamina: int) -> bool | None:
+    def _run_reward(self, reward: Reward, stamina: int) -> bool:
         """用临时配置复用现有移动和入场流程, 不保存普通任务的配置。"""
-        if reward.kind in ("hunter", "pilgrimage"):
+        if reward.kind == "hunter":
             return self._run_boss_reward(reward)
+        # 旧版の報酬や不明な種別で, 実行設定を変更しない。
+        if reward.kind not in ("ability", "arc", "console", "resource"):
+            raise ValueError("日常队列不支持此奖励类型")
         original_config = self.config
         self._queue_user_config = original_config
         self.config = dict(original_config)
@@ -223,15 +215,16 @@ class DailyStaminaTask(AnomalyTask):
             self._active_reward = None
 
     def create_runner(self, kind):
-        """在后台初始化独立于普通任务的运行状态。"""
-        from .runners import QueueHunterRunner, QueuePilgrimageRunner
+        """通常タスクとは独立した追猎の実行状態を作る。"""
+        from .runners import QueueHunterRunner
 
+        if kind != "hunter":
+            raise ValueError("日常队列仅支持界域和追猎")
         runners = getattr(self, "_runners", None)
         if runners is None:
             self._runners = runners = {}
         if kind not in runners:
-            runner_type = QueueHunterRunner if kind == "hunter" else QueuePilgrimageRunner
-            runners[kind] = runner_type(self)
+            runners[kind] = QueueHunterRunner(self)
         return runners[kind]
 
     def _run_boss_reward(self, reward):
@@ -311,3 +304,16 @@ class DailyStaminaTask(AnomalyTask):
         self._progress_store.save(progress)
         self._progress = progress
         return True
+
+
+def _install_host_integration(task_class):
+    """メモリ上で既存画面と連携し, 非互換時は独立ページを残す。"""
+    try:
+        from .ui_integration import install_queue_forms
+
+        if install_queue_forms():
+            from .integration import install_task_integration
+
+            install_task_integration(task_class)
+    except Exception as error:
+        Logger.get_logger(__name__).warning(f"日常队列挂接未启用, 保留独立入口: {error}")

@@ -17,6 +17,8 @@ from ok.core.script_packager import validate_plugin_manifest
 from ok.core.task_manager import TaskManager
 from ok.util.config import Config
 
+from tests.daily_queue_support import isolate_host_integration
+
 from plugins.daily_stamina.planner import (
     Progress,
     ProgressStore,
@@ -117,6 +119,7 @@ class FakeDailyStaminaTask(DailyStaminaTask):
 
 class TestDailyStaminaTask(unittest.TestCase):
     def setUp(self):
+        isolate_host_integration(self)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.store = ProgressStore(Path(self.temporary.name) / "progress.json")
@@ -341,7 +344,7 @@ class TestDailyStaminaTask(unittest.TestCase):
         self.assertEqual(len(entry["tasks"]), 1)
         task = entry["tasks"][0]
         self.assertEqual(task.name, manifest["script_name"])
-        self.assertEqual(task.group_name, manifest["script_name"])
+        self.assertEqual(task.group_name, "体力本")
         self.assertEqual(task.import_namespace, manifest["file_name"])
         self.assertTrue(Path(task.config.config_file).is_relative_to(self.temporary.name))
 

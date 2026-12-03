@@ -25,7 +25,7 @@ class Reward:
 
     @property
     def stamina_cost(self) -> int:
-        """追猎和巡礼按现有任务每次60体力计算, 界域每次40体力。"""
+        """追猎は60体力, 界域は40体力で計算し, 旧版の中断記録にも対応する。"""
         cost = 60 if self.kind in ("hunter", "pilgrimage") else REWARD_COST
         return cost * self.units
 
@@ -91,7 +91,7 @@ class ProgressStore:
                     "arc": 5,
                     "console": 6,
                     "hunter": 7,
-                    "pilgrimage": 1,
+                    "pilgrimage": 1,  # 旧版の未確認報酬を手動確認するためだけに残す。
                 }
                 max_id = limits.get(pending.kind, 0)
                 if (

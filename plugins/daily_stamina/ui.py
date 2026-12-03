@@ -1,6 +1,7 @@
 """插件专用的任务页面, 按从上到下的顺序配置任务。"""
 
 from copy import deepcopy
+from dataclasses import asdict
 from uuid import uuid4
 
 from ok import og
@@ -59,7 +60,7 @@ class QueueRow(Card):
     changed = Signal(str, dict)
     removed = Signal(str)
 
-    def __init__(self, item, index, parent=None, *, pilgrimage_targets=()):
+    def __init__(self, item, index, parent=None):
         super().__init__(parent)
         # 避免删除区域的拉伸设置将整条任务在垂直方向拉长。
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
@@ -71,13 +72,10 @@ class QueueRow(Card):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.index_label = Label(str(index + 1), "subtitle")
         self.index_label.setMinimumWidth(24)
-        self.pilgrimage_targets = tuple(pilgrimage_targets)
         self.category_combo = ComboBox(CATEGORY_OPTIONS)
         self.category_combo.setCurrentText(item.category)
         self.category_combo.setFixedWidth(108)
         self.category_combo.setAccessibleName("体力本分类")
-        if not self.pilgrimage_targets:
-            self.category_combo.model().item(2).setEnabled(False)
         self.target_combo = ComboBox()
         self._set_target_options(item.target)
         self.target_combo.setAccessibleName("奖励类型")
@@ -252,8 +250,8 @@ class QueueRow(Card):
         self.material_box.setToolTip(f"选择列表中的第几项 (1-{maximum})")
 
     def _set_target_options(self, selected=None):
-        """区分显示名称和内部键, 将翻译后的巡礼名称正确映射回材料键。"""
-        options = target_options(self.category_combo.currentText(), self.pilgrimage_targets)
+        """翻訳後の表示名と, 保存する対象キーを区別する。"""
+        options = target_options(self.category_combo.currentText())
         with QSignalBlocker(self.target_combo):
             self.target_combo.clear()
             for value in options:
@@ -291,13 +289,13 @@ class QueueEditor(QWidget):
 
     save_failed = Signal(str)
     is_empty = False
+    _daily_queue_editor = True
 
     def __init__(self, task, parent=None):
         super().__init__(parent)
         self.task = task
         # 保留原始 Config, 避免保存目标切换为运行时的临时 dict。
         self.config = getattr(task, "_queue_user_config", task.config)
-        self._pilgrimage_targets = task.pilgrimage_targets()
         self.rows = []
         self.scroll_area = None
         self._disposed = False
@@ -349,15 +347,25 @@ class QueueEditor(QWidget):
     def _toggle_advanced(self):
         self.advanced_form.setVisible(self.advanced_form.isHidden())
 
+    def showEvent(self, event):
+        # 別の入口で編集された同じ設定を, 再表示時に読み直す。
+        super().showEvent(event)
+        if not self._disposed:
+            self.update_config()
+
     def update_config(self):
-        """按已保存的顺序显示, 仅读取配置时不写回修改。"""
+        """保存済みの順序を表示し, 旧版の巡礼行があれば非同期で除去する。"""
         self.finish_drag(commit=False)
         for row in self.rows:
             self.rows_layout.removeWidget(row)
             row.hide()
             row.deleteLater()
         self.rows = []
-        items = normalize_queue(self.config.get(CONF_QUEUE, []))
+        raw = self.config.get(CONF_QUEUE, [])
+        items = normalize_queue(raw)
+        if len(items) != len(raw):
+            # 旧版の巡礼行を表示から除き, 同じ非同期保存経路で設定にも反映する。
+            self._store_items([asdict(item) for item in items])
         self.empty_label.setVisible(not items)
         for item in items:
             self._append_row(item)
@@ -367,9 +375,7 @@ class QueueEditor(QWidget):
 
     def _append_row(self, item):
         """追加任务时不重建现有行, 保留滚动位置和输入状态。"""
-        row = QueueRow(
-            item, len(self.rows), self.rows_host, pilgrimage_targets=self._pilgrimage_targets
-        )
+        row = QueueRow(item, len(self.rows), self.rows_host)
         row.editor = self
         row.changed.connect(self._update_task)
         row.removed.connect(self.remove_task)
@@ -377,8 +383,8 @@ class QueueEditor(QWidget):
         self.rows.append(row)
 
     def _store_items(self, items):
-        normalize_queue(items)
-        dict.__setitem__(self.config, CONF_QUEUE, deepcopy(items))
+        cleaned = [asdict(item) for item in normalize_queue(items)]
+        dict.__setitem__(self.config, CONF_QUEUE, cleaned)
         self._schedule_save()
 
     def add_task(self):
@@ -597,6 +603,8 @@ class QueueEditor(QWidget):
 class QueueTaskDetail(TaskDetail):
     """保留标准的运行、停止和信息展示, 仅替换编辑区域。"""
 
+    _daily_queue_dedicated_detail = True
+
     def show_task(self, task, is_trigger=False):
         old_form = self.form
         if isinstance(old_form, QueueEditor):
@@ -638,7 +646,7 @@ class QueueTaskDetail(TaskDetail):
 
 
 class DailyStaminaPage(TasksPage):
-    """保留现有双栏布局的任务队列页面。"""
+    """選択欄を重複させず, キューの詳細を直接表示する。"""
 
     state_name = "tasks_page_daily_stamina_queue"
 
@@ -649,6 +657,8 @@ class DailyStaminaPage(TasksPage):
         self.layout().setContentsMargins(0, 0, 0, 0)
         self.title_label.hide()
         self.filter_tabs.hide()
+        # 単一キューの選択欄を隠し, 編集領域にページ全幅を使う。
+        self.list_holder.hide()
         previous = self.detail
         self.detail = QueueTaskDetail()
         self.layout().replaceWidget(previous, self.detail)
@@ -658,10 +668,6 @@ class DailyStaminaPage(TasksPage):
 
     def collect_tasks(self):
         return [self.bound_task], []
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.list_holder.setFixedWidth(372 if self.width() >= 1400 else 260)
 
     def dispose(self):
         if isinstance(self.detail.form, QueueEditor):
