@@ -291,9 +291,14 @@ class QueueEditor(QWidget):
     save_failed = Signal(str)
     is_empty = False
     _daily_queue_editor = True
+    MORE_SETTINGS_TAB = "daily_queue_more_settings"
 
     def __init__(self, task, parent=None):
         super().__init__(parent)
+        self.setObjectName("dailyQueueEditor")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._update_editor_background()
+        theme.changed.connect(self._update_editor_background)
         self.task = task
         # 保留原始 Config, 避免保存目标切换为运行时的临时 dict。
         self.config = getattr(task, "_queue_user_config", task.config)
@@ -302,6 +307,9 @@ class QueueEditor(QWidget):
         self.rows = []
         self.scroll_area = None
         self._disposed = False
+        self._settings_tabs = None
+        self._settings_reset_button = None
+        self._advanced_open = False
         self._drag_row = None
         self._drag_proxy = None
         self._drag_original_order = []
@@ -332,23 +340,56 @@ class QueueEditor(QWidget):
         self.rows_layout.setSpacing(10)
         layout.addWidget(self.rows_host)
 
-        self.more_button = Button("更多设置", "chevron-down", "subtle")
-        layout.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.config_view = _ConfigView(self.config, self._schedule_save)
         self.advanced_form = ConfigForm(
             task, self.config_view, task.default_config, task.config_description, task.config_type
         )
         layout.addWidget(self.advanced_form)
         self.advanced_form.hide()
-        self.more_button.clicked.connect(self._toggle_advanced)
         self.error_label = Label("", "secondary", word_wrap=True)
         self.error_label.hide()
         layout.addWidget(self.error_label)
         self.save_failed.connect(self._show_save_error)
         self.update_config()
 
-    def _toggle_advanced(self):
-        self.advanced_form.setVisible(self.advanced_form.isHidden())
+    def _update_editor_background(self):
+        # 浅色主题使用白色卡片底色, 避免 QScrollArea 自动填充默认的灰色背景。
+        # 只设置编辑器自身, 保留任务控件和深色主题原有的配色。
+        background = theme.color("surface").name()
+        self.setStyleSheet(f"QWidget#dailyQueueEditor {{ background-color: {background}; }}")
+
+    def bind_settings_tabs(self, tabs, reset_button=None):
+        """在宿主的设置右侧增加同级标签, 两个页面继续共用原配置。"""
+        self._settings_tabs = tabs
+        self._settings_reset_button = reset_button
+        if self.MORE_SETTINGS_TAB not in tabs.keys():
+            item = tabs.add_tab(self.MORE_SETTINGS_TAB, "更多设置")
+            # 宿主还可能显示信息标签和重置按钮, 明确放在设置标签的紧邻右侧。
+            layout = tabs.layout()
+            layout.removeWidget(item)
+            layout.insertWidget(layout.indexOf(tabs.item("settings")) + 1, item)
+        tabs.item(self.MORE_SETTINGS_TAB).show()
+        tabs.current_changed.connect(self._show_settings_page)
+        self._show_settings_page(tabs.current_key())
+
+    def bind_detail_controls(self, tabs, reset_button, add_button):
+        """统一两个入口的标签和添加按钮, 宿主只提供标题栏中的按钮位置。"""
+        self.bind_settings_tabs(tabs, reset_button)
+        add_button.setText("添加任务")
+        add_button.set_icon("plus")
+        add_button.setAccessibleName("添加任务")
+        add_button.show()
+
+    def _show_settings_page(self, key):
+        """仅切换表单内容, 保留任务行的顺序、输入和异步保存状态。"""
+        self.finish_drag(commit=False)
+        self._advanced_open = key == self.MORE_SETTINGS_TAB
+        self.queue_hint.setVisible(not self._advanced_open)
+        self.rows_host.setVisible(not self._advanced_open)
+        self.empty_label.setVisible(not self._advanced_open and not self.rows)
+        self.advanced_form.setVisible(self._advanced_open)
+        if self._settings_reset_button is not None:
+            self._settings_reset_button.setVisible(key in ("settings", self.MORE_SETTINGS_TAB))
 
     def showEvent(self, event):
         # 別の入口で編集された同じ設定を, 再表示時に読み直す。
@@ -376,6 +417,9 @@ class QueueEditor(QWidget):
         self.config_view.clear()
         self.config_view.update(self.config)
         self.advanced_form.update_config()
+        self._show_settings_page(
+            self.MORE_SETTINGS_TAB if self._advanced_open else "settings"
+        )
 
     def _append_row(self, item):
         """追加任务时不重建现有行, 保留滚动位置和输入状态。"""
@@ -396,6 +440,8 @@ class QueueEditor(QWidget):
     def add_task(self):
         if not self.isEnabled():
             return
+        if self._advanced_open and self._settings_tabs is not None:
+            self._settings_tabs.set_current("settings")
         self.finish_drag(commit=False)
         items = deepcopy(self.config.get(CONF_QUEUE, []))
         item = new_queue_item()
@@ -595,10 +641,28 @@ class QueueEditor(QWidget):
         self.error_label.setStyleSheet(f"color: {theme.color('danger').name()};")
         self.error_label.show()
 
+    def reset_config(self):
+        """重置队列内容和高级设置, 保留日常列表中独立的勾选选择。"""
+        for key, value in self.task.default_config.items():
+            if key != self.task.CONF_ROUTINE_SELECTION:
+                dict.__setitem__(self.config, key, deepcopy(value))
+        self.update_config()
+        self._schedule_save()
+
     def dispose(self):
         """提交尚未保存的修改, 销毁 Qt 对象时不等待文件读写完成。"""
         if self._disposed:
             return
+        if self._settings_tabs is not None:
+            # 标签属于宿主页面。离开队列后隐藏它, 并断开旧编辑器的信号。
+            tabs = self._settings_tabs
+            tabs.current_changed.disconnect(self._show_settings_page)
+            if tabs.current_key() == self.MORE_SETTINGS_TAB:
+                with QSignalBlocker(tabs):
+                    tabs.set_current("settings")
+            tabs.item(self.MORE_SETTINGS_TAB).hide()
+            self._settings_tabs = None
+            self._settings_reset_button = None
         self.finish_drag(commit=False)
         if self._save_timer.isActive():
             self._save_timer.stop()
@@ -621,13 +685,7 @@ class QueueTaskDetail(TaskDetail):
         self.form = QueueEditor(task)
         self.form.bind_scroll_area(self.form_scroll)
         self.form_scroll.setWidget(self.form)
-        # 移除 QScrollArea 启用的默认背景, 让深色主题的卡片底色透出。
-        self.form.setAutoFillBackground(False)
-        self.form_scroll.viewport().setAutoFillBackground(False)
-        self.edit_button.setText("添加任务")
-        self.edit_button.set_icon("plus")
-        self.edit_button.setAccessibleName("添加任务")
-        self.edit_button.show()
+        self.form.bind_detail_controls(self.tabs, self.reset_button, self.edit_button)
         self.refresh()
 
     def edit_task(self):
@@ -636,10 +694,7 @@ class QueueTaskDetail(TaskDetail):
 
     def reset_config(self):
         if isinstance(self.form, QueueEditor):
-            for key, value in self.task.default_config.items():
-                dict.__setitem__(self.form.config, key, deepcopy(value))
-            self.form.update_config()
-            self.form._schedule_save()
+            self.form.reset_config()
 
     def refresh(self):
         super().refresh()
@@ -648,6 +703,9 @@ class QueueTaskDetail(TaskDetail):
             self.edit_button.setEnabled(not active)
             if isinstance(self.form, QueueEditor):
                 self.form.setEnabled(not active)
+                self.reset_button.setVisible(
+                    self.tabs.current_key() in ("settings", self.form.MORE_SETTINGS_TAB)
+                )
             self.reset_button.setEnabled(not active)
 
 

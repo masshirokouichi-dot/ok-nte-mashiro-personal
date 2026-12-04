@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from ok import og
 from ok.ui.qt.tasks.config_form import ConfigForm
 from ok.ui.qt.tasks.tasks_page import TaskDetail
-from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint
 from PySide6.QtWidgets import QAbstractButton, QApplication
 
 from plugins.daily_queue.config_io import CONFIG_WRITER
@@ -153,9 +153,9 @@ class TestDailyStaminaIntegratedUI(unittest.TestCase):
         self.assertEqual(len(editors), 1)
         return editors[0]
 
-    def add_button(self, form):
+    def add_button(self, page):
         buttons = [
-            button for button in form.findChildren(QAbstractButton)
+            button for button in page.findChildren(QAbstractButton)
             if button.text() == "添加任务"
         ]
         self.assertEqual(len(buttons), 1)
@@ -189,7 +189,7 @@ class TestDailyStaminaIntegratedUI(unittest.TestCase):
         daily_editor = self.queue_editor(page.task_form)
         self.assertIs(daily_editor.config, self.task.config)
         self.assertEqual(daily_editor.rows[0].target_combo.currentText(), "角色经验")
-        self.add_button(page.task_form).click()
+        self.add_button(page).click()
         self.drain_events()
         self.assertEqual(len(self.task.config[self.task.CONF_QUEUE]), 2)
 
@@ -197,6 +197,59 @@ class TestDailyStaminaIntegratedUI(unittest.TestCase):
         detail.show()
         self.drain_events()
         self.assertEqual(len(self.queue_editor(detail.form).rows), 2)
+
+    def test_daily_add_button_is_in_header_and_both_entries_use_the_same_editor(self):
+        """两个入口共享组件和按钮配置, 日常入口不再在滚动内容里添加按钮。"""
+        detail = self.make_detail()
+        page, _routine = self.make_routine_page()
+        editor = self.queue_editor(page.task_form)
+        button = self.add_button(page)
+        self.assertIs(type(editor), type(detail.form))
+        self.assertIs(editor.config, detail.form.config)
+        self.assertFalse(editor.isAncestorOf(button))
+        self.assertFalse(page.task_scroll.isAncestorOf(button))
+        self.assertEqual(button.text(), detail.edit_button.text())
+        self.assertEqual(button.accessibleName(), detail.edit_button.accessibleName())
+        for width in (900, 1180, 1600):
+            with self.subTest(width=width):
+                page.resize(width, 800)
+                self.drain_events()
+                add_position = button.mapTo(page, QPoint())
+                run_position = page.run_button.mapTo(page, QPoint())
+                self.assertAlmostEqual(
+                    add_position.y() + button.height() / 2,
+                    run_position.y() + page.run_button.height() / 2,
+                    delta=1,
+                )
+                self.assertEqual(run_position.x() - add_position.x() - button.width(), 8)
+
+    def test_daily_header_button_is_reused_and_only_adds_to_the_current_editor(self):
+        """切换子任务后继续复用标题栏按钮, 一次点击只添加一条任务。"""
+        page, _routine = self.make_routine_page()
+        button = self.add_button(page)
+        for target in ("other", None, "other"):
+            previous = self.queue_editor(page.task_form)
+            page.select_task(target)
+            self.drain_events()
+            self.assertTrue(previous._disposed)
+            self.assertTrue(button.isHidden())
+            count = len(self.task.config[self.task.CONF_QUEUE])
+            button.click()
+            self.assertEqual(len(self.task.config[self.task.CONF_QUEUE]), count)
+
+            page.select_task("daily_queue")
+            self.drain_events()
+            self.assertIs(self.add_button(page), button)
+            self.assertTrue(button.isVisible())
+            button.click()
+            self.assertEqual(len(self.task.config[self.task.CONF_QUEUE]), count + 1)
+
+    def test_daily_header_keeps_the_original_routine_run_action(self):
+        """标题栏复用编辑控件, 运行仍走日常任务的单项执行流程。"""
+        page, _routine = self.make_routine_page()
+        with patch.object(page, "_start") as start:
+            page.run_button.click()
+        start.assert_called_once_with(task_id="daily_queue")
 
     def test_clearing_host_selection_disposes_and_saves_pending_editor(self):
         detail = self.make_detail()
@@ -211,7 +264,7 @@ class TestDailyStaminaIntegratedUI(unittest.TestCase):
 
     def test_switching_daily_child_disposes_and_saves_pending_editor(self):
         page, _routine = self.make_routine_page()
-        self.add_button(page.task_form).click()
+        self.add_button(page).click()
         editor = self.queue_editor(page.task_form)
         editor.rows[0].count_box.setValue(3)
         self.assertTrue(editor._save_timer.isActive())
@@ -246,7 +299,7 @@ class TestDailyStaminaIntegratedUI(unittest.TestCase):
     def test_daily_form_disables_edits_for_active_routine_or_pending_child(self):
         page, routine = self.make_routine_page()
         editor = self.queue_editor(page.task_form)
-        button = self.add_button(page.task_form)
+        button = self.add_button(page)
         routine._enabled = True
         routine.running = True
         page._refresh_controls(routine, True)
@@ -261,13 +314,16 @@ class TestDailyStaminaIntegratedUI(unittest.TestCase):
         self.assertFalse(button.isEnabled())
 
         self.pending = None
-        page._refresh_controls(routine, False)
+        # 切换回队列时立即恢复按钮, 不依赖后续定时刷新。
+        page.select_task("other")
+        page.select_task("daily_queue")
+        editor = self.queue_editor(page.task_form)
         self.assertTrue(editor.isEnabled())
         self.assertTrue(button.isEnabled())
 
     def test_daily_page_disposal_flushes_pending_queue_edits(self):
         page, _routine = self.make_routine_page()
-        self.add_button(page.task_form).click()
+        self.add_button(page).click()
         editor = self.queue_editor(page.task_form)
         writes = self.task.config.writes
 
@@ -275,6 +331,88 @@ class TestDailyStaminaIntegratedUI(unittest.TestCase):
         self.assertTrue(editor._disposed)
         CONFIG_WRITER.submit(lambda: None).result(timeout=3)
         self.assertGreater(self.task.config.writes, writes)
+
+    def test_reset_queue_content_preserves_hidden_selection_in_both_entries(self):
+        """重置队列设置不应悄悄改变日常列表的复选框。"""
+        for entry in ("main", "daily"):
+            with self.subTest(entry=entry):
+                dict.__setitem__(self.task.config, self.task.CONF_ROUTINE_SELECTION, {"enabled": True})
+                if entry == "main":
+                    owner = self.make_detail()
+                    editor = self.queue_editor(owner.form)
+                else:
+                    owner, _routine = self.make_routine_page()
+                    editor = self.queue_editor(owner.task_form)
+                editor.add_task()
+                self.assertEqual(len(editor.rows), 1)
+                owner.reset_config()
+                self.assertEqual(self.task.config[self.task.CONF_QUEUE], [])
+                self.assertEqual(self.task.config[self.task.CONF_ROUTINE_SELECTION], {"enabled": True})
+
+    def test_task_creation_restores_selection_before_daily_page_reads_it(self):
+        """验证实际 on_create 入口连接了恢复逻辑, 而不只验证辅助函数。"""
+        _page, routine = self.make_routine_page()
+        dict.__setitem__(self.task.config, self.task.CONF_ROUTINE_SELECTION, {"enabled": True})
+        self.executor.get_task_by_class.return_value = routine
+        self.task.on_create()
+        self.assertTrue(next(item for item in routine.normalize_items() if item["id"] == "daily_queue")["enabled"])
+        routine.set_item_enabled("daily_queue", False)
+        self.assertEqual(self.task.config[self.task.CONF_ROUTINE_SELECTION], {"enabled": False})
+
+    def test_main_more_settings_is_a_peer_tab_and_keeps_queue_when_switching_views(self):
+        detail = self.make_detail()
+        detail.edit_button.click()
+        editor = self.queue_editor(detail.form)
+        first_id = editor.rows[0].item_id
+        key = editor.MORE_SETTINGS_TAB
+        more = detail.tabs.item(key)
+        layout = detail.tabs.layout()
+        self.assertEqual(layout.indexOf(more), layout.indexOf(detail.tabs.item("settings")) + 1)
+        self.assertTrue(detail.instructions_button.isHidden())
+
+        more.click()
+        self.drain_events()
+        self.assertTrue(editor.advanced_form.isVisible())
+        self.assertTrue(editor.rows_host.isHidden())
+        self.assertTrue(detail.reset_button.isVisible())
+        self.assertEqual(editor.rows[0].item_id, first_id)
+        # 从更多设置添加任务时回到列表, 避免新任务加在不可见的页面里。
+        detail.edit_button.click()
+        self.drain_events()
+        self.assertEqual(detail.tabs.current_key(), "settings")
+        self.assertFalse(editor.advanced_form.isVisible())
+        self.assertEqual(len(editor.rows), 2)
+
+        detail.show_task(self.other, False)
+        self.assertTrue(more.isHidden())
+        self.assertEqual(detail.tabs.current_key(), "settings")
+
+    def test_daily_more_settings_tab_is_reused_and_hidden_for_other_tasks(self):
+        page, _routine = self.make_routine_page()
+        editor = self.queue_editor(page.task_form)
+        key = editor.MORE_SETTINGS_TAB
+        more = page.tabs.item(key)
+        more.click()
+        self.drain_events()
+        self.assertTrue(editor.advanced_form.isVisible())
+        self.assertTrue(self.add_button(page).isVisible())
+        self.assertIn(self.task.CONF_RESET_HOUR, editor.advanced_form.config_widget_by_key)
+        self.assertTrue(page.reset_button.isVisible())
+        # 与任务页一致, 在更多设置中也能直接添加, 并返回队列列表。
+        self.add_button(page).click()
+        self.drain_events()
+        self.assertEqual(page.tabs.current_key(), "settings")
+        self.assertEqual(len(editor.rows), 1)
+
+        page.select_task("other")
+        self.drain_events()
+        self.assertTrue(more.isHidden())
+        self.assertEqual(page.tabs.current_key(), "settings")
+        page.select_task("daily_queue")
+        self.drain_events()
+        self.assertIs(page.tabs.item(key), more)
+        self.assertFalse(more.isHidden())
+        self.assertEqual(page.tabs.keys().count(key), 1)
 
     def test_standalone_fallback_uses_full_width_without_task_picker(self):
         page = DailyStaminaPage(self.task)

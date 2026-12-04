@@ -14,6 +14,7 @@ def isolate_host_integration(test_case):
     targets = (
         (host, "DAILY_ROUTINE_ENTRIES"),
         (host.DailyRoutineTask, "daily_task_config"),
+        (host.DailyRoutineTask, "set_items"),
         (ImportedTabs, "_create"),
         *((TaskDetail, name) for name in ("show_task", "edit_task", "reset_config", "refresh")),
         (TasksPage, "dispose"),

@@ -2,7 +2,6 @@
 
 import inspect
 import warnings
-from copy import deepcopy
 from functools import wraps
 
 from ok.util.logger import Logger
@@ -30,31 +29,54 @@ def _active(task):
     return bool(task is not None and (task.enabled or task.running or start_pending(task)))
 
 
-def _new_editor(task, scroll, embedded_add=False):
-    from ok.ui.qt.kit import Button
-    from PySide6.QtCore import Qt
-
+def _new_editor(task, scroll):
+    """两个入口都使用同一个编辑组件, 不再按页面增加内嵌按钮。"""
     from .ui import QueueEditor
 
     editor = QueueEditor(task)
     editor.bind_scroll_area(scroll)
-    editor.setAutoFillBackground(False)
-    scroll.viewport().setAutoFillBackground(False)
-    if embedded_add:
-        # 日常画面には専用の編集ボタンがないため, フォーム上部に追加操作を置く。
-        button = Button("添加任务", "plus", parent=editor)
-        button.setAccessibleName("添加任务")
-        button.clicked.connect(editor.add_task)
-        editor.layout().insertWidget(0, button, 0, Qt.AlignmentFlag.AlignRight)
     return editor
+
+
+def _daily_add_button(page):
+    """补齐日常页面的标题栏操作位, 按钮配置交给共享的队列组件。"""
+    button = getattr(page, "_daily_queue_add_button", None)
+    if button is not None:
+        return button
+
+    from ok.ui.qt.kit import Button
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QHBoxLayout
+
+    # 宿主未公开标题栏布局, 在现有运行按钮旁插入同级操作组。
+    # 不替换运行按钮, 保留日常任务的单项运行和状态报告逻辑。
+    card = page.run_button.parentWidget()
+    header = card.layout().itemAt(0).layout()
+    if not isinstance(header, QHBoxLayout) or header.indexOf(page.run_button) < 0:
+        raise ValueError("日常任务标题栏布局已变化, 无法放置添加任务按钮")
+    position = header.indexOf(page.run_button)
+    header.removeWidget(page.run_button)
+    actions = QHBoxLayout()
+    actions.setSpacing(8)
+    header.insertLayout(position, actions)
+    button = Button("添加任务", "plus", parent=card)
+    actions.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+    actions.addWidget(page.run_button, 0, Qt.AlignmentFlag.AlignVCenter)
+    page._daily_queue_add_button = button
+
+    def add_task():
+        # 每次点击查找当前表单, 避免切换任务后仍操作已销毁的编辑器。
+        editor = page.task_form
+        if _queue_editor(editor) and not (page._routine_is_active() or _active(editor.task)):
+            editor.add_task()
+
+    button.clicked.connect(add_task)
+    return button
 
 
 def _reset_editor(editor):
     # 非同期保存を再利用し, UI スレッドで設定ファイルを書き込まない。
-    for key, value in editor.task.default_config.items():
-        dict.__setitem__(editor.config, key, deepcopy(value))
-    editor.update_config()
-    editor._schedule_save()
+    editor.reset_config()
 
 
 def _bind_slot(button, owner, original, replacement):
@@ -143,10 +165,7 @@ def install_queue_forms():
             generic.deleteLater()
         self.form = registry["factory"](task, self.form_scroll)
         self.form_scroll.setWidget(self.form)
-        self.edit_button.setText("添加任务")
-        self.edit_button.set_icon("plus")
-        self.edit_button.setAccessibleName("添加任务")
-        self.edit_button.show()
+        self.form.bind_detail_controls(self.tabs, self.reset_button, self.edit_button)
         self.refresh()
 
     @wraps(originals[(TaskDetail, "edit_task")])
@@ -174,6 +193,9 @@ def install_queue_forms():
                 self.form.setEnabled(enabled)
                 self.edit_button.setEnabled(enabled)
                 self.reset_button.setEnabled(enabled)
+                self.reset_button.setVisible(
+                    self.tabs.current_key() in ("settings", self.form.MORE_SETTINGS_TAB)
+                )
         return result
 
     @wraps(originals[(TasksPage, "dispose")])
@@ -187,6 +209,9 @@ def install_queue_forms():
         task_id = self.selected_task_id
         child = routine.task_for_id(task_id) if routine is not None and task_id else None
         if not _queue_task(child):
+            button = getattr(self, "_daily_queue_add_button", None)
+            if button is not None:
+                button.hide()
             if hasattr(self, "_daily_queue_reset_enabled"):
                 self.reset_button.setEnabled(self._daily_queue_reset_enabled)
                 del self._daily_queue_reset_enabled
@@ -200,9 +225,14 @@ def install_queue_forms():
             )
             self._daily_queue_slots_bound = True
         self._daily_config = routine.daily_task_config(task_id, child)
-        self.task_form = registry["factory"](child, self.task_scroll, True)
+        self.task_form = registry["factory"](child, self.task_scroll)
         self._replace_form(self.task_scroll, self.task_form)
-        self.task_form.setEnabled(not (_active(routine) or _active(child)))
+        button = _daily_add_button(self)
+        self.task_form.bind_detail_controls(self.tabs, self.reset_button, button)
+        # 标题栏按钮不再是编辑器的子控件, 切换回来时需要立即同步可编辑状态。
+        enabled = not (self._routine_is_active() or _active(child))
+        self.task_form.setEnabled(enabled)
+        button.setEnabled(enabled)
 
     @wraps(originals[(DailyRoutineTab, "_replace_form")])
     def replace_form(self, scroll, form):
@@ -215,7 +245,9 @@ def install_queue_forms():
     def reset_daily_config(self):
         if _queue_editor(self.task_form):
             child = self.task_form.task
-            if self.tabs.current_key() == "settings" and not (_active(self.task) or _active(child)):
+            if self.tabs.current_key() in ("settings", self.task_form.MORE_SETTINGS_TAB) and not (
+                _active(self.task) or _active(child)
+            ):
                 _reset_editor(self.task_form)
             return
         return originals[(DailyRoutineTab, "reset_config")](self)
@@ -226,7 +258,11 @@ def install_queue_forms():
         if _queue_editor(self.task_form):
             enabled = not (active or _active(self.task_form.task))
             self.task_form.setEnabled(enabled)
+            self._daily_queue_add_button.setEnabled(enabled)
             self.reset_button.setEnabled(enabled)
+            self.reset_button.setVisible(
+                self.tabs.current_key() in ("settings", self.task_form.MORE_SETTINGS_TAB)
+            )
         return result
 
     @wraps(originals[(DailyRoutineTab, "dispose")])

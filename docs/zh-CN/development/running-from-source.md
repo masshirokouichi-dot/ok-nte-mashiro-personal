@@ -22,6 +22,11 @@ python main.py
 python main_debug.py
 ```
 
+调试入口会直接加载项目 `plugins/` 下包含 `manifest.json` 的插件源码。同一
+`file_name` 同时存在于源码目录和 `ok_import/` 时, 优先加载源码; 其他已安装
+插件照常加载。修改插件后保存并重启 `main_debug.py` 即可, 不需要重新打包安装。
+正常入口 `main.py` 仍只使用已安装插件。此功能不会自动热重载正在运行的任务。
+
 ## 测试与静态检查
 
 仓库使用 `unittest`。有本地虚拟环境时，优先使用它的解释器：

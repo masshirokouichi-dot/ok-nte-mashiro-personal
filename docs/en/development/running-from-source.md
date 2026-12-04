@@ -22,6 +22,13 @@ python main.py
 python main_debug.py
 ```
 
+The debug entry point loads plugin sources from project folders under `plugins/`
+that contain a `manifest.json`. A source plugin takes precedence over an installed
+plugin with the same `file_name`; other installed plugins remain available.
+Save your edits and restart `main_debug.py` to use them without packaging or
+installing again. The normal `main.py` entry still uses installed plugins.
+This does not hot-reload tasks that are already running.
+
 ## Tests and Static Checks
 
 The repository uses `unittest`. When a local virtual environment is available, prefer its interpreter:

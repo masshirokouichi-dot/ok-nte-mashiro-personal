@@ -11,6 +11,7 @@ from src.tasks.AnomalyTask import AnomalyTask
 
 from .config_io import save_config
 from .hunter import get_hunter_targets
+from .integration import CONF_ROUTINE_SELECTION
 from .planner import Progress, ProgressStore, Reward, game_day
 from .queue import CONF_QUEUE, next_queue_reward, normalize_queue
 
@@ -21,6 +22,7 @@ class DailyStaminaTask(AnomalyTask):
     _daily_queue_plugin = True
 
     CONF_QUEUE = CONF_QUEUE
+    CONF_ROUTINE_SELECTION = CONF_ROUTINE_SELECTION
     CONF_RESET_HOUR = "每日重置小时"
     CONF_UTC_OFFSET = "服务器 UTC 时差"
     CONF_PENDING_RESULT = "上次中断的领取"
@@ -30,16 +32,11 @@ class DailyStaminaTask(AnomalyTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.description = "按列表从上到下执行, 每条任务可选择界域或追猎及目标"
+        self.description = "自动按列表从上到下进行任务"
         # 計画実行は日常タスク側から行い, キュー単独の作成候補には表示しない。
         self.support_schedule_task = False
-        self.instructions = (
-            "点击右上角“添加任务”, 在列表末尾添加一条甲硬币任务, 默认1次。\n"
-            "第一行选择界域或追猎和对应目标, 第二行设置材料序号与次数。\n"
-            "拖动任务的空白区域调整优先级, 按列表从上到下执行。\n"
-            "同一天再次运行会跳过已完成的次数; 上方任务体力不足时暂停整个队列。\n"
-            "每日重置时间与领奖中断恢复可在列表下方“更多设置”中调整。"
-        )
+        # 宿主根据此字段决定是否显示使用说明按钮, 队列页面不再提供说明弹窗。
+        self.instructions = None
         self._progress = Progress()
         self._progress_store = None
         self._active_reward = None
@@ -66,7 +63,7 @@ class DailyStaminaTask(AnomalyTask):
     def on_create(self):
         # クラスの参照だけでは登録せず, ホストの初期化完了後に連携する。
         super().on_create()
-        _install_host_integration(type(self))
+        _install_host_integration(self)
 
     @classmethod
     def setup_config(cls, instance, daily=False):
@@ -74,6 +71,8 @@ class DailyStaminaTask(AnomalyTask):
         instance.default_config.update(
             {
                 cls.CONF_QUEUE: [],
+                # 空字典保留首次升级的识别能力, 之后存储明确的 enabled 布尔值。
+                cls.CONF_ROUTINE_SELECTION: {},
                 cls.CONF_RESET_HOUR: 5,
                 cls.CONF_UTC_OFFSET: 8,
                 cls.CONF_PENDING_RESULT: cls.RESULT_UNKNOWN,
@@ -82,6 +81,7 @@ class DailyStaminaTask(AnomalyTask):
         instance.config_type.update(
             {
                 cls.CONF_QUEUE: {"hidden": True},
+                cls.CONF_ROUTINE_SELECTION: {"hidden": True},
                 cls.CONF_RESET_HOUR: {"min": 0, "max": 23},
                 cls.CONF_UTC_OFFSET: {"min": -12, "max": 14},
                 cls.CONF_PENDING_RESULT: {
@@ -93,6 +93,7 @@ class DailyStaminaTask(AnomalyTask):
         instance.config_description.update(
             {
                 cls.CONF_QUEUE: "按列表从上到下执行, 新增任务默认为甲硬币1次",
+                cls.CONF_ROUTINE_SELECTION: "保存日常任务列表中的勾选状态, 启动后自动恢复",
                 cls.CONF_RESET_HOUR: "按服务器时区计算新的一天, 请按账号区服设置 (0-23)",
                 cls.CONF_UTC_OFFSET: "服务器相对UTC的小时差, 中国区可设为8",
                 cls.CONF_PENDING_RESULT: (
@@ -315,14 +316,16 @@ class DailyStaminaTask(AnomalyTask):
         return True
 
 
-def _install_host_integration(task_class):
+def _install_host_integration(task):
     """メモリ上で既存画面と連携し, 非互換時は独立ページを残す。"""
     try:
         from .ui_integration import install_queue_forms
 
         if install_queue_forms():
-            from .integration import install_task_integration
+            from .integration import install_task_integration, restore_routine_selection
 
-            install_task_integration(task_class)
+            if install_task_integration(type(task)):
+                # 宿主先初始化日常任务再加载插件, 此处补回被提前清理的选择。
+                restore_routine_selection(task)
     except Exception as error:
         Logger.get_logger(__name__).warning(f"日常队列挂接未启用, 保留独立入口: {error}")
