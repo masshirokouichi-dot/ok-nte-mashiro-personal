@@ -14,9 +14,9 @@ from ok.ui.qt.tasks.tasks_page import TaskDetail
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QAbstractButton, QApplication
 
-from plugins.daily_stamina.config_io import CONFIG_WRITER
-from plugins.daily_stamina.task import DailyStaminaTask
-from plugins.daily_stamina.ui import DailyStaminaPage, QueueEditor
+from plugins.daily_queue.config_io import CONFIG_WRITER
+from plugins.daily_queue.task import DailyStaminaTask
+from plugins.daily_queue.ui import DailyStaminaPage, QueueEditor
 from src.tasks.daily.DailyRoutineTask import DailyRoutineEntry, DailyRoutineTask
 from src.ui.DailyRoutineTab import DailyRoutineTab
 from tests.TestDailyStaminaQueueUI import _MemoryConfig
@@ -48,8 +48,8 @@ class TestDailyStaminaIntegratedUI(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        from plugins.daily_stamina.integration import install_task_integration
-        from plugins.daily_stamina.ui_integration import install_queue_forms
+        from plugins.daily_queue.integration import install_task_integration
+        from plugins.daily_queue.ui_integration import install_queue_forms
 
         isolate_host_integration(self)
         install_queue_forms()

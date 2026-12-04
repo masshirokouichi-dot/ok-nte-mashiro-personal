@@ -60,7 +60,7 @@ class QueueRow(Card):
     changed = Signal(str, dict)
     removed = Signal(str)
 
-    def __init__(self, item, index, parent=None):
+    def __init__(self, item, index, parent=None, *, hunter_targets=()):
         super().__init__(parent)
         # 避免删除区域的拉伸设置将整条任务在垂直方向拉长。
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
@@ -72,6 +72,7 @@ class QueueRow(Card):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.index_label = Label(str(index + 1), "subtitle")
         self.index_label.setMinimumWidth(24)
+        self.hunter_targets = tuple(hunter_targets)
         self.category_combo = ComboBox(CATEGORY_OPTIONS)
         self.category_combo.setCurrentText(item.category)
         self.category_combo.setFixedWidth(108)
@@ -251,7 +252,7 @@ class QueueRow(Card):
 
     def _set_target_options(self, selected=None):
         """翻訳後の表示名と, 保存する対象キーを区別する。"""
-        options = target_options(self.category_combo.currentText())
+        options = target_options(self.category_combo.currentText(), self.hunter_targets)
         with QSignalBlocker(self.target_combo):
             self.target_combo.clear()
             for value in options:
@@ -296,6 +297,8 @@ class QueueEditor(QWidget):
         self.task = task
         # 保留原始 Config, 避免保存目标切换为运行时的临时 dict。
         self.config = getattr(task, "_queue_user_config", task.config)
+        # 宿主初期化時のメタデータを使い, UI スレッドで素材を走査しない。
+        self._hunter_targets = task.hunter_targets()
         self.rows = []
         self.scroll_area = None
         self._disposed = False
@@ -362,10 +365,11 @@ class QueueEditor(QWidget):
             row.deleteLater()
         self.rows = []
         raw = self.config.get(CONF_QUEUE, [])
-        items = normalize_queue(raw)
-        if len(items) != len(raw):
-            # 旧版の巡礼行を表示から除き, 同じ非同期保存経路で設定にも反映する。
-            self._store_items([asdict(item) for item in items])
+        items = normalize_queue(raw, hunter_targets=self._hunter_targets)
+        cleaned = [asdict(item) for item in items]
+        if cleaned != raw:
+            # 旧追猎名の変換と巡礼の削除も, 同じ非同期保存経路に渡す。
+            self._store_items(cleaned)
         self.empty_label.setVisible(not items)
         for item in items:
             self._append_row(item)
@@ -375,7 +379,7 @@ class QueueEditor(QWidget):
 
     def _append_row(self, item):
         """追加任务时不重建现有行, 保留滚动位置和输入状态。"""
-        row = QueueRow(item, len(self.rows), self.rows_host)
+        row = QueueRow(item, len(self.rows), self.rows_host, hunter_targets=self._hunter_targets)
         row.editor = self
         row.changed.connect(self._update_task)
         row.removed.connect(self.remove_task)
@@ -383,7 +387,9 @@ class QueueEditor(QWidget):
         self.rows.append(row)
 
     def _store_items(self, items):
-        cleaned = [asdict(item) for item in normalize_queue(items)]
+        cleaned = [
+            asdict(item) for item in normalize_queue(items, hunter_targets=self._hunter_targets)
+        ]
         dict.__setitem__(self.config, CONF_QUEUE, cleaned)
         self._schedule_save()
 
@@ -396,7 +402,7 @@ class QueueEditor(QWidget):
         items.append(item)
         self._store_items(items)
         self.empty_label.hide()
-        self._append_row(normalize_queue([item])[0])
+        self._append_row(normalize_queue([item], hunter_targets=self._hunter_targets)[0])
         dict.__setitem__(self.config_view, CONF_QUEUE, deepcopy(items))
 
     def bind_scroll_area(self, area):

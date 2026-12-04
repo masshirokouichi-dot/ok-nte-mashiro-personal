@@ -3,6 +3,8 @@
 from src.combat.BaseCombatTask import TeamSurvivalStatus
 from src.tasks.AnomalyHunter import AnomalyHunter
 
+from .hunter import get_hunter_targets, migrate_hunter_target
+
 
 class _OwnedRunner:
     """在相同运行环境下使用独立实例, 不修改普通任务的持久配置。"""
@@ -19,13 +21,15 @@ class QueueHunterRunner(_OwnedRunner, AnomalyHunter):
     """处理一个追猎目标, 仅把确认成功的领取记为完成。"""
 
     def run_once(self, reward):
-        target = reward.target_name
-        if target not in self.HUNTER_TARGETS:
+        # 未知の対象を宿主の既定 Boss に置換せず, 入場前に停止する。
+        target = migrate_hunter_target(reward.target_name)
+        if target not in get_hunter_targets():
             raise ValueError("追猎目标无效, 请重新选择")
         self.config = {self.CONF_HUNTER_TARGET: target, self.CONF_CLAIM_REWARD_COUNT: 1}
         self.info_set("追猎目标", target)
         self.open_hunter_page()
-        self.start_hunter_attempt(target, self.get_target_idx(target))
+        # 新しい入場 API は素材名を直接受け取る。第2引数は再表示フラグ。
+        self.start_hunter_attempt(target)
         self.wait_in_team(settle_time=0.25)
         if not self.do_combat_and_claim():
             return False

@@ -17,9 +17,13 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QEnterEvent, QMouseEvent, QPalette
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
 
-from plugins.daily_stamina.config_io import CONFIG_WRITER
-from plugins.daily_stamina.task import DailyStaminaTask
-from plugins.daily_stamina.ui import DailyStaminaPage, QueueEditor
+from plugins.daily_queue.config_io import CONFIG_WRITER
+from plugins.daily_queue.hunter import get_hunter_targets
+from plugins.daily_queue.task import DailyStaminaTask
+from plugins.daily_queue.ui import DailyStaminaPage, QueueEditor
+
+
+HUNTER_TARGETS = get_hunter_targets()
 
 
 class _MemoryConfig(Config):
@@ -53,7 +57,7 @@ class TestDailyStaminaQueueUI(unittest.TestCase):
         self.task = DailyStaminaTask(executor=self.executor, app=self.runtime_app)
         self.task.config = _MemoryConfig(self.task.default_config)
         self.task.is_custom = True
-        self.task.import_namespace = "daily_stamina"
+        self.task.import_namespace = "daily_queue"
         self.executor.onetime_tasks = [self.task]
         self.executor.trigger_tasks = []
         self.patches = (
@@ -215,27 +219,27 @@ class TestDailyStaminaQueueUI(unittest.TestCase):
         original = self.queue()[0]["id"]
         row.category_combo.setCurrentText("追猎")
         self.assertEqual(self.queue()[0]["category"], "追猎")
-        self.assertEqual(row.target_combo.currentData(), "音霸魔王")
+        self.assertEqual(row.target_combo.currentData(), HUNTER_TARGETS[0])
         self.assertNotEqual(self.queue()[0]["id"], original)
         self.assertFalse(row.material_box.isVisible())
-        row.target_combo.setCurrentText("无首铁驭")
-        self.assertEqual(self.queue()[0]["target"], "无首铁驭")
+        row.target_combo.setCurrentText(HUNTER_TARGETS[1])
+        self.assertEqual(self.queue()[0]["target"], HUNTER_TARGETS[1])
         row.category_combo.setCurrentText("界域")
         row.target_combo.setCurrentText("空幕")
         row.material_box.setValue(6)
         self.assertEqual(self.queue()[0]["target_id"], 6)
 
     def test_translated_hunter_label_keeps_original_target_key(self):
-        translations = {"音霸魔王": "Translated Hunter"}
+        translations = {HUNTER_TARGETS[0]: "Translated Hunter"}
         self.runtime_app.tr.side_effect = lambda value: translations.get(value, value)
         self.add_tasks(1)
         row = self.editor.rows[0]
         row.category_combo.setCurrentText("追猎")
         self.assertEqual(row.target_combo.currentText(), "Translated Hunter")
-        self.assertEqual(self.queue()[0]["target"], "音霸魔王")
+        self.assertEqual(self.queue()[0]["target"], HUNTER_TARGETS[0])
         reopened = self.make_page()
         restored = reopened.detail.form.rows[0]
-        self.assertEqual(restored.target_combo.currentData(), "音霸魔王")
+        self.assertEqual(restored.target_combo.currentData(), HUNTER_TARGETS[0])
         self.assertEqual(restored.target_combo.currentText(), "Translated Hunter")
 
     def test_legacy_pilgrimage_rows_disappear_without_changing_remaining_tasks(self):
@@ -259,6 +263,19 @@ class TestDailyStaminaQueueUI(unittest.TestCase):
                 [row.category_combo.itemText(index) for index in range(row.category_combo.count())],
                 ["界域", "追猎"],
             )
+
+    def test_legacy_hunter_name_is_saved_without_changing_row_identity_or_scanning_assets(self):
+        # 対象一覧はタスク初期化時に読込済み。表示中にディレクトリを再走査しない。
+        saved = {
+            "id": "old-boss", "category": "追猎", "target": "无首铁驭", "count": 2,
+        }
+        dict.__setitem__(self.task.config, "任务队列", [saved])
+        with patch.object(Path, "iterdir", side_effect=AssertionError("UI asset scan")):
+            self.editor.update_config()
+        row = self.editor.rows[0]
+        self.assertEqual(row.target_combo.currentData(), "Charging Knight Spark Plug")
+        self.assertEqual((self.queue()[0]["id"], self.queue()[0]["count"]), ("old-boss", 2))
+        self.assertEqual(self.queue()[0]["target"], "Charging Knight Spark Plug")
 
     def test_reopened_page_restores_saved_order_and_values(self):
         self.add_tasks(2)

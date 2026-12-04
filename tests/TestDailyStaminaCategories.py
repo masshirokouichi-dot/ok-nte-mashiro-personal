@@ -8,12 +8,14 @@ from unittest.mock import Mock, patch
 
 from ok import TaskDisabledException, og
 
-from plugins.daily_stamina.planner import Progress, ProgressStore, Reward
-from plugins.daily_stamina.queue import HUNTER_TARGETS, QueueItem
-from plugins.daily_stamina.runners import QueueHunterRunner
-from plugins.daily_stamina.task import DailyStaminaTask
+from plugins.daily_queue.hunter import get_hunter_targets
+from plugins.daily_queue.planner import Progress, ProgressStore, Reward
+from plugins.daily_queue.queue import QueueItem
+from plugins.daily_queue.runners import QueueHunterRunner
+from plugins.daily_queue.task import DailyStaminaTask
 from tests.TestDailyStaminaPlugin import FakeDailyStaminaTask
 
+HUNTER_TARGETS = get_hunter_targets()
 DAY = "2026-12-01"
 
 
@@ -183,7 +185,7 @@ class TestDailyStaminaCategories(unittest.TestCase):
         self.task._active_reward = reward
         runner = self.make_hunter()
         self.assertTrue(runner.run_once(reward))
-        runner.start_hunter_attempt.assert_called_once_with(HUNTER_TARGETS[1], 1)
+        runner.start_hunter_attempt.assert_called_once_with(HUNTER_TARGETS[1])
         runner.operate_click.assert_called_once_with(0.609, 0.659, after_sleep=2)
         self.assertEqual(self.store.load().queue_counts, {"hunt": 1})
         self.assertIsNone(self.store.load().pending)

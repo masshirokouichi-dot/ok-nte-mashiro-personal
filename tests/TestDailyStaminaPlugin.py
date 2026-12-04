@@ -19,14 +19,14 @@ from ok.util.config import Config
 
 from tests.daily_queue_support import isolate_host_integration
 
-from plugins.daily_stamina.planner import (
+from plugins.daily_queue.planner import (
     Progress,
     ProgressStore,
     Reward,
     game_day,
 )
-from plugins.daily_stamina.queue import new_queue_item
-from plugins.daily_stamina.task import DailyStaminaTask
+from plugins.daily_queue.queue import new_queue_item
+from plugins.daily_queue.task import DailyStaminaTask
 from src.tasks.AnomalyTask import AnomalyTask
 
 DAY = "2026-12-01"
@@ -74,7 +74,7 @@ class TestDailyStaminaProgress(unittest.TestCase):
     def test_failed_atomic_save_preserves_previous_record(self):
         previous = Progress(queue_day=DAY, queue_counts={"material": 1})
         self.store.save(previous)
-        with patch("plugins.daily_stamina.planner.os.replace", side_effect=OSError("disk error")):
+        with patch("plugins.daily_queue.planner.os.replace", side_effect=OSError("disk error")):
             with self.assertRaises(OSError):
                 self.store.save(Progress())
         self.assertEqual(self.store.load(), previous)
@@ -290,8 +290,8 @@ class TestDailyStaminaTask(unittest.TestCase):
 
     def test_plugin_manifest_loads_task_with_isolated_relative_imports(self):
         # 从临时副本加载, 清理时不移除其他测试已经引用的源目录模块。
-        source = Path(__file__).resolve().parents[1] / "plugins" / "daily_stamina"
-        folder = Path(self.temporary.name) / "daily_stamina"
+        source = Path(__file__).resolve().parents[1] / "plugins" / "daily_queue"
+        folder = Path(self.temporary.name) / "daily_queue"
         shutil.copytree(source, folder, ignore=shutil.ignore_patterns("__pycache__"))
         manifest = validate_plugin_manifest(
             json.loads((folder / "manifest.json").read_text("utf-8"))
@@ -305,18 +305,18 @@ class TestDailyStaminaTask(unittest.TestCase):
         self.assertEqual(schema.default_config[task_class.CONF_QUEUE], [])
         self.assertNotIn(task_class.CONF_ABILITY_ID, schema.default_config)
 
-    def test_real_task_initialization_exposes_schedule_and_queue_settings(self):
-        # 通过真实初始化流程, 确认任务可注册到界面。
+    def test_real_task_initialization_excludes_schedule_and_exposes_queue_settings(self):
+        # キューの設定は保持し, 単独の計画実行候補だけを無効にする。
         executor = Mock()
         executor.global_config.get_config.return_value = {}
         task = DailyStaminaTask(executor=executor, app=Mock())
-        self.assertTrue(task.support_schedule_task)
+        self.assertFalse(task.support_schedule_task)
         self.assertEqual(task.default_config[task.CONF_QUEUE], [])
 
     def test_manifest_rename_reaches_task_through_the_real_plugin_loader(self):
         """确认只修改清单名称时, 真实加载流程中的显示名称也会同步。"""
-        source = Path(__file__).resolve().parents[1] / "plugins" / "daily_stamina"
-        folder = Path(self.temporary.name) / "daily_stamina"
+        source = Path(__file__).resolve().parents[1] / "plugins" / "daily_queue"
+        folder = Path(self.temporary.name) / "daily_queue"
         shutil.copytree(source, folder, ignore=shutil.ignore_patterns("__pycache__"))
         manifest_path = folder / "manifest.json"
         manifest = json.loads(manifest_path.read_text("utf-8"))

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from ok.ui.qt.plugins.imported_tabs import ImportedTabs
 
-from plugins.daily_stamina.integration import TASK_ID, install_task_integration
+from plugins.daily_queue.integration import TASK_ID, install_task_integration
 
 host = importlib.import_module("src.tasks.daily.DailyRoutineTask")
 

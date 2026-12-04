@@ -10,6 +10,7 @@ from ok.util.file import get_relative_path
 from src.tasks.AnomalyTask import AnomalyTask
 
 from .config_io import save_config
+from .hunter import get_hunter_targets
 from .planner import Progress, ProgressStore, Reward, game_day
 from .queue import CONF_QUEUE, next_queue_reward, normalize_queue
 
@@ -30,7 +31,8 @@ class DailyStaminaTask(AnomalyTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.description = "按列表从上到下执行, 每条任务可选择界域或追猎及目标"
-        self.support_schedule_task = True
+        # 計画実行は日常タスク側から行い, キュー単独の作成候補には表示しない。
+        self.support_schedule_task = False
         self.instructions = (
             "点击右上角“添加任务”, 在列表末尾添加一条甲硬币任务, 默认1次。\n"
             "第一行选择界域或追猎和对应目标, 第二行设置材料序号与次数。\n"
@@ -43,6 +45,12 @@ class DailyStaminaTask(AnomalyTask):
         self._active_reward = None
         self._active_routine_task = None
         self._runners = {}
+        # UI 作成前に対象一覧を用意し, コンボボックスで素材ディレクトリを読まない。
+        self._hunter_targets = get_hunter_targets()
+
+    def hunter_targets(self):
+        """初期化済みの対象一覧を UI に渡し, ファイル操作を発生させない。"""
+        return self._hunter_targets
 
     @property
     def group_name(self):
@@ -116,11 +124,12 @@ class DailyStaminaTask(AnomalyTask):
         self._progress_store = self.create_progress_store()
         self._progress = self._progress_store.load()
         self._resolve_pending()
-        # 実行前に旧版の巡礼行を除去し, 他の設定と完了記録は維持する。
+        # 実行前に旧名称を移行し, 進捗に使う各行の ID は変えない。
         raw = self.config.get(self.CONF_QUEUE, [])
         items = normalize_queue(raw)
-        if len(items) != len(raw):
-            dict.__setitem__(self.config, self.CONF_QUEUE, [asdict(item) for item in items])
+        cleaned = [asdict(item) for item in items]
+        if cleaned != raw:
+            dict.__setitem__(self.config, self.CONF_QUEUE, cleaned)
             save_config(self.config).result()
         if not items:
             self.log_info("尚未添加任务, 请先点击添加任务")

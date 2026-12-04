@@ -6,18 +6,19 @@ import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from plugins.daily_stamina.planner import Progress, ProgressStore, Reward
-from plugins.daily_stamina.queue import (
+from plugins.daily_queue.hunter import get_hunter_targets
+from plugins.daily_queue.planner import Progress, ProgressStore, Reward
+from plugins.daily_queue.queue import (
     CATEGORY_DOMAIN,
     CATEGORY_HUNTER,
     CATEGORY_OPTIONS,
-    HUNTER_TARGETS,
     QueueItem,
     new_queue_item,
     next_queue_reward,
     normalize_queue,
 )
 
+HUNTER_TARGETS = get_hunter_targets()
 DAY = "2026-12-01"
 
 

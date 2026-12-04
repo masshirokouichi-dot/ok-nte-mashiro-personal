@@ -6,8 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from uuid import uuid4
 
-from src.tasks.AnomalyHunter import AnomalyHunter
-
+from .hunter import get_hunter_targets, migrate_hunter_target
 from .planner import REWARD_COST, Progress, Reward
 
 CONF_QUEUE = "任务队列"
@@ -17,15 +16,14 @@ CATEGORY_OPTIONS = (CATEGORY_DOMAIN, CATEGORY_HUNTER)
 TARGET_OPTIONS = ("甲硬币", "角色经验", "弧盘经验", "异能升级材料", "弧盘突破材料", "空幕")
 RESOURCE_TARGETS = {"角色经验": 1, "弧盘经验": 2, "甲硬币": 3}
 MATERIAL_KINDS = {"异能升级材料": "ability", "弧盘突破材料": "arc", "空幕": "console"}
-HUNTER_TARGETS = tuple(AnomalyHunter.HUNTER_TARGETS)
 
 
-def target_options(category: str) -> tuple[str, ...]:
+def target_options(category: str, hunter_targets=None) -> tuple[str, ...]:
     """日常キューで選択できる界域と追猎の対象を返す。"""
     if category == CATEGORY_DOMAIN:
         return TARGET_OPTIONS
     if category == CATEGORY_HUNTER:
-        return HUNTER_TARGETS
+        return get_hunter_targets() if hunter_targets is None else tuple(hunter_targets)
     raise ValueError("未知的体力本分类")
 
 
@@ -46,8 +44,8 @@ def new_queue_item() -> dict:
     return asdict(QueueItem(id=uuid4().hex))
 
 
-def normalize_queue(raw) -> list[QueueItem]:
-    """廃止した巡礼行を除去し, 残りの行を実行前に検証する。"""
+def normalize_queue(raw, *, hunter_targets=None) -> list[QueueItem]:
+    """巡礼を除去し, 旧追猎名を変換しても順序と進捗用 ID を維持する。"""
     if not isinstance(raw, list):
         raise ValueError("任务队列必须是列表")
     items = []
@@ -73,7 +71,9 @@ def normalize_queue(raw) -> list[QueueItem]:
         double = value.get("double", False)
         if not isinstance(category, str) or category not in CATEGORY_OPTIONS:
             raise ValueError(f"第{index}条任务的体力本分类无效")
-        valid_targets = target_options(category)
+        if category == CATEGORY_HUNTER and isinstance(target, str):
+            target = migrate_hunter_target(target)
+        valid_targets = target_options(category, hunter_targets)
         if (
             not isinstance(target, str)
             or not target.strip()
@@ -115,9 +115,8 @@ def next_queue_reward(
         if item.category == CATEGORY_HUNTER:
             if stamina < 60:
                 return None
-            return Reward(
-                day, "hunter", HUNTER_TARGETS.index(item.target) + 1, 1, item.id, item.target
-            )
+            # 新版は一覧の位置ではなく素材名で移動するため, 序号を実行に使わない。
+            return Reward(day, "hunter", 1, 1, item.id, item.target)
         units = 2 if item.double else 1
         if stamina < units * REWARD_COST:
             return None
