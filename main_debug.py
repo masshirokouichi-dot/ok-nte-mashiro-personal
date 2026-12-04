@@ -4,6 +4,9 @@ if __name__ == "__main__":
     multiprocessing.freeze_support()
 
     from pathlib import Path
+    from src.runtime.user_data_migration import migrate_user_data
+
+    migrate_user_data()
 
     from src.config import config
     from src.patches.source_plugins_patch import install_source_plugins_patch
