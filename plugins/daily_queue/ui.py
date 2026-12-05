@@ -222,11 +222,14 @@ class QueueRow(Card):
         return super().event(event)
 
     def _update_delete_style(self):
-        """保持黑色文字, 鼠标悬停时将整个删除区域的背景设为红色。"""
+        """通常時はカードと同じ面色に合わせ, ホバー時は削除領域全体を赤くする。"""
+        dark = theme.is_dark()
+        foreground = "#FFFFFF" if dark else "#000000"
+        background = theme.color("surface").name()
         border = theme.color("border").name()
         self.delete_button.setStyleSheet(
             "QPushButton#staminaDeleteButton {"
-            "color: #000000; background: #FFFFFF; border: none;"
+            f"color: {foreground}; background: {background}; border: none;"
             f"border-left: 1px solid {border};"
             "border-radius: 0; border-top-right-radius: 11px;"
             "border-bottom-right-radius: 11px; padding: 0; min-height: 0;"

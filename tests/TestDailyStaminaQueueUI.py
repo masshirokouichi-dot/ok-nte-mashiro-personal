@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from ok import og
+from ok.ui.qt.kit.theme import theme
 from ok.util.config import Config
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QEnterEvent, QMouseEvent, QPalette
@@ -155,7 +156,8 @@ class TestDailyStaminaQueueUI(unittest.TestCase):
         self.assertLessEqual(abs(position.x() + button.width() - row.width()), 1)
         self.assertLessEqual(position.y(), 1)
         self.assertGreaterEqual(button.height(), row.height() - 2)
-        self.assertEqual(button.palette().color(QPalette.ColorRole.ButtonText).name(), "#000000")
+        foreground = "#ffffff" if theme.is_dark() else "#000000"
+        self.assertEqual(button.palette().color(QPalette.ColorRole.ButtonText).name(), foreground)
         # 实际渲染避开文字的区域, 确认悬停时背景变为红色。
         position = button.rect().center()
         local = QPointF(position)
