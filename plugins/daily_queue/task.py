@@ -71,7 +71,7 @@ class DailyStaminaTask(AnomalyTask):
         instance.default_config.update(
             {
                 cls.CONF_QUEUE: [],
-                # 空字典保留首次升级的识别能力, 之后存储明确的 enabled 布尔值。
+                # 初回は空の辞書とし, 日常一覧での選択状態と位置を後から保存する。
                 cls.CONF_ROUTINE_SELECTION: {},
                 cls.CONF_RESET_HOUR: 5,
                 cls.CONF_UTC_OFFSET: 8,
@@ -93,7 +93,7 @@ class DailyStaminaTask(AnomalyTask):
         instance.config_description.update(
             {
                 cls.CONF_QUEUE: "按列表从上到下执行, 新增任务默认为甲硬币1次",
-                cls.CONF_ROUTINE_SELECTION: "保存日常任务列表中的勾选状态, 启动后自动恢复",
+                cls.CONF_ROUTINE_SELECTION: "保存日常任务列表中的勾选状态和位置, 启动后自动恢复",
                 cls.CONF_RESET_HOUR: "按服务器时区计算新的一天, 请按账号区服设置 (0-23)",
                 cls.CONF_UTC_OFFSET: "服务器相对UTC的小时差, 中国区可设为8",
                 cls.CONF_PENDING_RESULT: (
@@ -325,7 +325,7 @@ def _install_host_integration(task):
             from .integration import install_task_integration, restore_routine_selection
 
             if install_task_integration(type(task)):
-                # 宿主先初始化日常任务再加载插件, 此处补回被提前清理的选择。
+                # ホストはプラグイン登録前に一覧を整えるため, 登録後に状態を戻す。
                 restore_routine_selection(task)
     except Exception as error:
         Logger.get_logger(__name__).warning(f"日常队列挂接未启用, 保留独立入口: {error}")

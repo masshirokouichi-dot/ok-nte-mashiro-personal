@@ -1,6 +1,6 @@
 {
   "file_name": "daily_queue",
   "script_name": "日常队列",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "tasks": [["task", "DailyStaminaTask"]]
 }

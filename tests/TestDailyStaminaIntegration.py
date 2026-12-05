@@ -96,8 +96,8 @@ class TestDailyStaminaIntegration(unittest.TestCase):
         restore_routine_selection(task)
         return task
 
-    def test_selected_and_deselected_states_survive_startup_cleanup_and_disk_reload(self):
-        """重现宿主先删掉未知插件记录的启动顺序, 并验证 True 和 False 的持久化。"""
+    def test_order_and_selection_survive_startup_cleanup_and_disk_reload(self):
+        """起動時に未登録の項目が削除されても, 並び順と選択状態を復元する。"""
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.addCleanup(lambda: CONFIG_WRITER.submit(lambda: None).result(timeout=3))
@@ -110,26 +110,47 @@ class TestDailyStaminaIntegration(unittest.TestCase):
         self.assertTrue(install_task_integration(_QueueTask))
         self.bind_selection(routine, config)
         self.assertFalse(next(item for item in routine.normalize_items() if item["id"] == TASK_ID)["enabled"])
+        routine.set_item_enabled("anomaly_pilgrimage", True)
 
-        for expected in (True, False):
-            with self.subTest(enabled=expected):
-                routine.set_item_enabled(TASK_ID, expected)
+        for position, enabled in ((1, True), (len(builtin_entries), False), (0, False)):
+            with self.subTest(position=position, enabled=enabled):
+                routine.set_item_enabled(TASK_ID, enabled)
+                ordered_ids = [
+                    item["id"] for item in routine.normalize_items() if item["id"] != TASK_ID
+                ]
+                ordered_ids.insert(position, TASK_ID)
+                expected = routine.set_available_item_order(ordered_ids)
                 CONFIG_WRITER.submit(lambda: None).result(timeout=3)
                 config = Config("queue", {CONF_ROUTINE_SELECTION: {}}, folder=folder)
-                self.assertEqual(config[CONF_ROUTINE_SELECTION], {"enabled": expected})
-                before = [item for item in routine.normalize_items() if item["id"] != TASK_ID]
+                reread = Config("routine", defaults, folder=folder)
+                self.assertEqual([item["id"] for item in reread[routine.CONF_ITEMS]], ordered_ids)
 
-                # 下一次启动先加载内置任务, 此时旧列表中的日常队列会被清理。
+                # ホストの起動を再現し, プラグイン登録前に保存済みの項目を削除する。
                 host.DAILY_ROUTINE_ENTRIES = builtin_entries
                 routine = self.make_routine(Config("routine", defaults, folder=folder))
                 self.assertNotIn(TASK_ID, [item["id"] for item in routine.normalize_items()])
                 self.assertTrue(install_task_integration(_QueueTask))
                 self.bind_selection(routine, config)
-                restored = routine.normalize_items()
-                self.assertEqual(next(item for item in restored if item["id"] == TASK_ID)["enabled"], expected)
-                self.assertEqual([item for item in restored if item["id"] != TASK_ID], before)
+                self.assertEqual(routine.normalize_items(), expected)
+                self.assertEqual(
+                    routine.queue_batch_status(), [item["id"] for item in expected if item["enabled"]]
+                )
                 reread = Config("routine", defaults, folder=folder)
-                self.assertEqual(reread[routine.CONF_ITEMS], restored)
+                self.assertEqual(reread[routine.CONF_ITEMS], expected)
+
+    def test_legacy_selection_keeps_current_position_when_no_position_was_saved(self):
+        self.assertTrue(install_task_integration(_QueueTask))
+        routine = self.make_routine()
+        order = [item["id"] for item in routine.normalize_items() if item["id"] != TASK_ID]
+        order.insert(1, TASK_ID)
+        routine.set_available_item_order(order)
+
+        config = {CONF_ROUTINE_SELECTION: {"enabled": True}}
+        self.bind_selection(routine, config)
+
+        self.assertEqual([item["id"] for item in routine.normalize_items()], order)
+        self.assertEqual(config[CONF_ROUTINE_SELECTION], {"enabled": True, "position": 1})
+        CONFIG_WRITER.submit(lambda: None).result(timeout=3)
 
     def test_first_upgrade_keeps_existing_choice_and_selection_controls_update_backup(self):
         self.assertTrue(install_task_integration(_QueueTask))
@@ -137,13 +158,16 @@ class TestDailyStaminaIntegration(unittest.TestCase):
         routine.set_item_enabled(TASK_ID, True)
         config = {CONF_ROUTINE_SELECTION: {}}
         self.bind_selection(routine, config)
-        self.assertEqual(config[CONF_ROUTINE_SELECTION], {"enabled": True})
+        self.assertEqual(config[CONF_ROUTINE_SELECTION], {"enabled": True, "position": 0})
         routine.set_all_available_items_selected(False)
-        self.assertEqual(config[CONF_ROUTINE_SELECTION], {"enabled": False})
+        self.assertEqual(config[CONF_ROUTINE_SELECTION], {"enabled": False, "position": 0})
         routine.set_all_available_items_selected(True)
-        self.assertEqual(config[CONF_ROUTINE_SELECTION], {"enabled": True})
+        self.assertEqual(config[CONF_ROUTINE_SELECTION], {"enabled": True, "position": 0})
+        order = [item["id"] for item in routine.normalize_items()]
+        order.append(order.pop(0))
+        routine.set_available_item_order(order)
         routine.reset_items()
-        self.assertEqual(config[CONF_ROUTINE_SELECTION], {"enabled": False})
+        self.assertEqual(config[CONF_ROUTINE_SELECTION], {"enabled": False, "position": 0})
         CONFIG_WRITER.submit(lambda: None).result(timeout=3)
 
     def test_restore_rebinds_new_config_after_reload_and_uses_original_during_execution(self):
@@ -159,8 +183,8 @@ class TestDailyStaminaIntegration(unittest.TestCase):
         self.assertTrue(install_task_integration(_QueueTask))
         restore_routine_selection(task)
         routine.set_item_enabled(TASK_ID, False)
-        self.assertEqual(old_config[CONF_ROUTINE_SELECTION], {"enabled": True})
-        self.assertEqual(new_config[CONF_ROUTINE_SELECTION], {"enabled": False})
+        self.assertEqual(old_config[CONF_ROUTINE_SELECTION], {"enabled": True, "position": 0})
+        self.assertEqual(new_config[CONF_ROUTINE_SELECTION], {"enabled": False, "position": 0})
         self.assertEqual(task.config, {"临时执行": True})
         CONFIG_WRITER.submit(lambda: None).result(timeout=3)
 

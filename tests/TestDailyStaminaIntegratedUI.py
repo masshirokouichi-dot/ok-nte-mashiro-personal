@@ -333,10 +333,11 @@ class TestDailyStaminaIntegratedUI(unittest.TestCase):
         self.assertGreater(self.task.config.writes, writes)
 
     def test_reset_queue_content_preserves_hidden_selection_in_both_entries(self):
-        """重置队列设置不应悄悄改变日常列表的复选框。"""
+        """キューの設定を初期化しても, 日常一覧の選択状態と位置を維持する。"""
         for entry in ("main", "daily"):
             with self.subTest(entry=entry):
-                dict.__setitem__(self.task.config, self.task.CONF_ROUTINE_SELECTION, {"enabled": True})
+                saved = {"enabled": True, "position": 1}
+                dict.__setitem__(self.task.config, self.task.CONF_ROUTINE_SELECTION, saved)
                 if entry == "main":
                     owner = self.make_detail()
                     editor = self.queue_editor(owner.form)
@@ -347,17 +348,20 @@ class TestDailyStaminaIntegratedUI(unittest.TestCase):
                 self.assertEqual(len(editor.rows), 1)
                 owner.reset_config()
                 self.assertEqual(self.task.config[self.task.CONF_QUEUE], [])
-                self.assertEqual(self.task.config[self.task.CONF_ROUTINE_SELECTION], {"enabled": True})
+                self.assertEqual(self.task.config[self.task.CONF_ROUTINE_SELECTION], saved)
 
     def test_task_creation_restores_selection_before_daily_page_reads_it(self):
-        """验证实际 on_create 入口连接了恢复逻辑, 而不只验证辅助函数。"""
-        _page, routine = self.make_routine_page()
-        dict.__setitem__(self.task.config, self.task.CONF_ROUTINE_SELECTION, {"enabled": True})
+        """タスク初期化後の日常一覧に, 保存済みの位置と選択状態が表示される。"""
+        page, routine = self.make_routine_page()
+        saved = {"enabled": True, "position": 1}
+        dict.__setitem__(self.task.config, self.task.CONF_ROUTINE_SELECTION, saved)
         self.executor.get_task_by_class.return_value = routine
         self.task.on_create()
-        self.assertTrue(next(item for item in routine.normalize_items() if item["id"] == "daily_queue")["enabled"])
+        page.refresh_tasks()
+        self.assertEqual([row.task_id for row in page._ordered_rows()], ["other", "daily_queue"])
+        self.assertTrue(page.rows["daily_queue"].enabled_check.isChecked())
         routine.set_item_enabled("daily_queue", False)
-        self.assertEqual(self.task.config[self.task.CONF_ROUTINE_SELECTION], {"enabled": False})
+        self.assertEqual(self.task.config[self.task.CONF_ROUTINE_SELECTION], {"enabled": False, "position": 1})
 
     def test_main_more_settings_is_a_peer_tab_and_keeps_queue_when_switching_views(self):
         detail = self.make_detail()

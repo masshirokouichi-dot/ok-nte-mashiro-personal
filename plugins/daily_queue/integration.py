@@ -62,26 +62,30 @@ def _inline_sidebar_method(original):
     return create
 
 
+def _queue_index(items):
+    return next((index for index, item in enumerate(items) if item["id"] == TASK_ID), None)
+
+
 def _remember_selection(config, items):
-    """单独保存队列的勾选状态, 避免下次启动时被宿主的列表清理丢弃。"""
-    selected = next((item for item in items if item["id"] == TASK_ID), None)
-    if selected is None:
+    """ホストの起動時に消える項目の選択状態と位置を, プラグイン側に保存する。"""
+    position = _queue_index(items)
+    if position is None:
         return
-    value = {"enabled": bool(selected["enabled"])}
+    value = {"enabled": bool(items[position]["enabled"]), "position": position}
     if config.get(CONF_ROUTINE_SELECTION) == value:
         return
-    # 复用队列的后台保存线程, 不在复选框的 UI 回调中额外写文件。
+    # 並べ替えや選択の UI 操作から, 既存の保存スレッドに書き込みを渡す。
     dict.__setitem__(config, CONF_ROUTINE_SELECTION, value)
     save_config(config).add_done_callback(_selection_saved)
 
 
 def _selection_saved(future):
     if error := future.exception():
-        logger.error(f"日常队列勾选状态保存失败: {error}")
+        logger.error(f"日常队列勾选状态或位置保存失败: {error}")
 
 
 def _selection_method(original):
-    """统一捕获单项勾选、全选、取消全选和列表重置, 不改变宿主返回值。"""
+    """選択, 並べ替え, リセット後の状態をホストの保存結果から取得する。"""
     if getattr(original, _SELECTION_HOOK, False):
         return original
 
@@ -98,24 +102,29 @@ def _selection_method(original):
 
 
 def restore_routine_selection(task):
-    """注册完成后恢复上次选择, 热重载时同时换成新任务的配置对象。"""
+    """プラグイン登録後に選択状態と位置を戻し, 再読込時は設定の参照も更新する。"""
     host = importlib.import_module("src.tasks.daily.DailyRoutineTask")
     routine = task.get_task_by_class(host.DailyRoutineTask)
     if not isinstance(routine, host.DailyRoutineTask):
         return
     config = getattr(task, "_queue_user_config", task.config)
     saved = config.get(CONF_ROUTINE_SELECTION, {})
+    if not isinstance(saved, dict):
+        saved = {}
     items = routine.normalize_items()
-    current = next((item for item in items if item["id"] == TASK_ID), None)
-    if current is None:
+    current_index = _queue_index(items)
+    if current_index is None:
         return
-    # 空字典表示首次升级, 此时沿用当前列表的选择, 不覆盖仍有效的用户记录。
-    # 已保存 False 也是明确选择, 不能用真值判断将它当成未保存。
-    enabled = saved.get("enabled") if isinstance(saved, dict) else None
-    if not isinstance(enabled, bool):
-        enabled = current["enabled"]
+    # 旧設定には位置がないため, その場合は現在の位置を引き継ぐ。
+    # 選択状態の False と先頭位置の 0 も, 保存済みの値として扱う。
+    enabled = saved.get("enabled")
+    if isinstance(enabled, bool):
+        items[current_index]["enabled"] = enabled
+    position = saved.get("position")
+    if type(position) is int and position >= 0 and position != current_index:
+        items.insert(position, items.pop(current_index))
     setattr(routine, _SELECTION_CONFIG, config)
-    routine.set_item_enabled(TASK_ID, enabled)
+    routine.set_items(items)
 
 
 def install_task_integration(task_class):
