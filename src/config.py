@@ -216,8 +216,8 @@ config = {
     "screenshots_folder": "screenshots",  # 截图存放目录, 每次重新启动会清空目录
     "gui_title": "ok-nte",  # 窗口名
     "template_matching": {  # 可选, 如使用OpenCV的模板匹配
-        "coco_feature_json": os.path.join("assets", "coco_annotations.json"),
-        "default_horizontal_variance": 0.002,  # 默认x偏移, 查找不传box的时候, 会根据coco坐标, match偏移box内的
+        "template_folder": os.path.join("assets", "templates"),
+        "default_horizontal_variance": 0.002,  # 默认x偏移, 未传入box时按模板坐标确定搜索范围
         "default_vertical_variance": 0.002,  # 默认y偏移
         "default_threshold": 0.7,  # 默认threshold
         "feature_processor": process_feature,
@@ -250,6 +250,7 @@ config = {
         ["src.tasks.DartTask", "DartTask"],
         ["src.tasks.AutoRewindCoinTask", "AutoRewindCoinTask"],
         ["src.tasks.AutoShopExchangeTask", "AutoShopExchangeTask"],
+        ["src.tasks.FishFrenzyTask", "FishFrenzyTask"],
         # 测试相关
         ["src.tasks.CombatDetectionTestTask", "CombatDetectionTestTask"],
         ["src.tasks.DebugCharTask", "DebugCharTask"],
