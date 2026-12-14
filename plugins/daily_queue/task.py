@@ -3,7 +3,7 @@
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 
-from ok import CannotFindException, Logger
+from ok import CannotFindException, Logger, WaitFailedException
 from ok.util.config import Config
 from ok.util.file import get_relative_path
 
@@ -212,7 +212,7 @@ class DailyStaminaTask(AnomalyTask):
         self.info_set("任务类型", self.config[self.CONF_TASK_TYPE])
         self.info_set("本次消耗体力", reward.stamina_cost)
         try:
-            if self.enter_anomaly(reward.target_id - 1) is not True:
+            if not self._enter_domain_from_open_page(reward.kind, reward.target_id - 1):
                 return False
             self.wait_in_team()
             self.sleep(1)
@@ -223,6 +223,33 @@ class DailyStaminaTask(AnomalyTask):
         finally:
             self.config = original_config
             self._active_reward = None
+
+    def _enter_domain_from_open_page(self, kind: str, idx: int) -> bool:
+        """体力を確認した界域画面から続けて入場する。"""
+        domain = self.pos.panels.f1.domain
+        tabs = {
+            "ability": domain.skill,
+            "arc": domain.arc,
+            "console": domain.console,
+            "resource": domain.exp,
+        }
+        try:
+            self.operate_click(*tabs[kind], after_sleep=0.5)
+            # ホストと同じ位置で「前往」を探し, 選んだタブの入口に移動する。
+            entry_area = self.box_of_screen(0.925, 0.190, 0.982, 0.760)
+            entries = self.wait_until(
+                lambda: self.find_confirms(entry_area), time_out=10, raise_if_not_found=True
+            )
+            self.operate_click(min(entries, key=lambda entry: entry.y))
+            self.click_traval_button()
+            self.wait_in_team(time_out=300)
+            # 転送後のステージ選択と入場判定はホストに任せる。
+            self.enter_anomaly_from_interac(idx)
+        except (CannotFindException, WaitFailedException):
+            # 画面の認識や入場に失敗した場合は, メイン画面からやり直す。
+            self.log_warning("从当前界域页入场失败, 重新执行完整入场流程")
+            return self.enter_anomaly(idx) is True
+        return True
 
     def create_runner(self, kind):
         """通常タスクとは独立した追猎の実行状態を作る。"""

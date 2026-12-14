@@ -32,9 +32,10 @@ class TestDailyStaminaCategories(unittest.TestCase):
         self.addCleanup(self.app_patch.stop)
 
     def test_arc_and_console_use_their_own_domain_tab_and_material_index(self):
-        for kind, task_type, identifier in (
-            ("arc", self.task.TASK_ARC, 5),
-            ("console", self.task.TASK_CONSOLE, 6),
+        domain = self.task.pos.panels.f1.domain
+        for kind, task_type, identifier, tab in (
+            ("arc", self.task.TASK_ARC, 5, domain.arc),
+            ("console", self.task.TASK_CONSOLE, 6, domain.console),
         ):
             with self.subTest(kind=kind):
                 original = self.task.config
@@ -45,7 +46,8 @@ class TestDailyStaminaCategories(unittest.TestCase):
                 reward = Reward(DAY, kind, identifier, 1, "material")
                 self.assertTrue(self.task._run_reward(reward, 40))
                 self.assertEqual(captured[0][self.task.CONF_TASK_TYPE], task_type)
-                self.task.enter_anomaly.assert_called_with(identifier - 1)
+                self.task.operate_click.assert_any_call(*tab, after_sleep=0.5)
+                self.task.enter_anomaly_from_interac.assert_called_with(identifier - 1)
                 self.assertIs(self.task.config, original)
 
     def test_boss_delegation_restores_owner_state_even_when_cancelled(self):

@@ -66,15 +66,16 @@ class TestDailyStaminaQueue(unittest.TestCase):
                     normalize_queue(raw)
 
     def test_topmost_unfinished_row_runs_until_its_count_is_complete(self):
-        items = [QueueItem("first", "角色经验", 2), QueueItem("second", "甲硬币")]
+        items = [QueueItem("first", "角色经验", 3), QueueItem("second", "甲硬币")]
         progress = Progress()
         selected = []
-        for _ in range(3):
-            reward = next_queue_reward(240, DAY, items, progress)
-            selected.append(reward.task_id)
+        # 3回分の行は2回分と1回分に分け, 完了してから次の行に進む。
+        for stamina in (160, 80, 40):
+            reward = next_queue_reward(stamina, DAY, items, progress)
+            selected.append((reward.task_id, reward.units))
             progress = replace(progress, pending=reward).confirmed()
-        self.assertEqual(selected, ["first", "first", "second"])
-        self.assertEqual(progress.queue_counts, {"first": 2, "second": 1})
+        self.assertEqual(selected, [("first", 2), ("first", 1), ("second", 1)])
+        self.assertEqual(progress.queue_counts, {"first": 3, "second": 1})
         self.assertIsNone(next_queue_reward(240, DAY, items, progress))
 
     def test_reordering_changes_next_priority_without_losing_completed_counts(self):
@@ -84,28 +85,30 @@ class TestDailyStaminaQueue(unittest.TestCase):
         self.assertEqual(next_queue_reward(240, DAY, [first, second], progress).task_id, "first")
         self.assertEqual(next_queue_reward(240, DAY, [second, first], progress).task_id, "second")
 
-    def test_insufficient_stamina_does_not_skip_a_higher_priority_double_claim(self):
-        items = [QueueItem("first", "异能升级材料", double=True), QueueItem("second")]
-        for stamina in (0, 39, 40, 79):
-            with self.subTest(stamina=stamina):
-                self.assertIsNone(next_queue_reward(stamina, DAY, items, Progress()))
-        self.assertEqual(
-            next_queue_reward(80, DAY, items, Progress()),
-            Reward(DAY, "ability", 1, 2, "first"),
-        )
+    def test_domain_claim_uses_available_stamina_regardless_of_legacy_setting(self):
+        # 旧設定の有無にかかわらず, 40と80の境界で受け取り回数が変わる。
+        for legacy_double in (False, True):
+            items = [
+                QueueItem("first", "异能升级材料", count=2, double=legacy_double),
+                QueueItem("second"),
+            ]
+            for stamina, units in ((0, 0), (39, 0), (40, 1), (79, 1), (80, 2)):
+                with self.subTest(stamina=stamina, legacy_double=legacy_double):
+                    expected = Reward(DAY, "ability", 1, units, "first") if units else None
+                    self.assertEqual(next_queue_reward(stamina, DAY, items, Progress()), expected)
 
-    def test_single_material_claim_is_allowed_when_selected_explicitly(self):
+    def test_single_remaining_material_claim_does_not_use_extra_stamina(self):
         items = [QueueItem("material", "异能升级材料", target_id=4)]
         self.assertEqual(
-            next_queue_reward(40, DAY, items, Progress()),
+            next_queue_reward(240, DAY, items, Progress()),
             Reward(DAY, "ability", 4, 1, "material"),
         )
 
-    def test_double_claim_counts_as_one_battle_and_preserves_other_queue_counts(self):
+    def test_double_claim_adds_two_and_preserves_other_queue_counts(self):
         pending = Reward(DAY, "resource", 3, 2, "coin")
         progress = Progress(pending=pending, queue_day=DAY, queue_counts={"material": 2})
         confirmed = progress.confirmed()
-        self.assertEqual(confirmed.queue_counts, {"material": 2, "coin": 1})
+        self.assertEqual(confirmed.queue_counts, {"material": 2, "coin": 2})
         self.assertEqual(confirmed.queue_day, DAY)
         self.assertIsNone(confirmed.pending)
 

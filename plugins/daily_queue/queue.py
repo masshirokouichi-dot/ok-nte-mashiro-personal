@@ -35,6 +35,7 @@ class QueueItem:
     target: str = "甲硬币"
     count: int = 1
     target_id: int = 1
+    # 旧設定をそのまま読み込めるように保持する。受け取り方法は実行時に決める。
     double: bool = False
     category: str = CATEGORY_DOMAIN
 
@@ -110,15 +111,17 @@ def next_queue_reward(
     for item in items:
         if item.category not in CATEGORY_OPTIONS:
             raise ValueError("日常队列仅支持界域和追猎")
-        if counts.get(item.id, 0) >= item.count:
+        remaining = item.count - counts.get(item.id, 0)
+        if remaining <= 0:
             continue
         if item.category == CATEGORY_HUNTER:
             if stamina < 60:
                 return None
             # 新版は一覧の位置ではなく素材名で移動するため, 序号を実行に使わない。
             return Reward(day, "hunter", 1, 1, item.id, item.target)
-        units = 2 if item.double else 1
-        if stamina < units * REWARD_COST:
+        # 残り回数と現在の体力に合わせ, 2回分に足りなければ1回分を受け取る。
+        units = min(2, remaining, stamina // REWARD_COST)
+        if units == 0:
             return None
         if item.target in MATERIAL_KINDS:
             return Reward(day, MATERIAL_KINDS[item.target], item.target_id, units, item.id)

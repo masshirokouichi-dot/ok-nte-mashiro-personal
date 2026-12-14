@@ -14,7 +14,7 @@ REWARD_COST = 40
 
 @dataclass(frozen=True)
 class Reward:
-    """以40点体力为单位表示一次战斗领取的奖励。"""
+    """1回の戦闘で受け取る報酬の回数と対象を保持する。"""
 
     day: str
     kind: str
@@ -46,9 +46,10 @@ class Progress:
             # 旧记录没有稳定的队列ID, 人工确认后只清除中断记录, 不记到任何当前任务。
             return replace(self, pending=None)
 
-        # 单倍与双倍都按一次战斗计数。
+        # 受け取りの確定後にだけ加算する。2倍受け取りは2回分として記録する。
         counts = dict(self.queue_counts) if self.queue_day == self.pending.day else {}
-        counts[self.pending.task_id] = counts.get(self.pending.task_id, 0) + 1
+        task_id = self.pending.task_id
+        counts[task_id] = counts.get(task_id, 0) + self.pending.units
         return replace(
             self,
             queue_day=self.pending.day,

@@ -9,9 +9,9 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
-from ok import TaskDisabledException
+from ok import TaskDisabledException, WaitFailedException
 from ok.core.plugins import forget_plugin_modules, import_plugin_class
 from ok.core.script_packager import validate_plugin_manifest
 from ok.core.task_manager import TaskManager
@@ -27,6 +27,7 @@ from plugins.daily_queue.planner import (
 )
 from plugins.daily_queue.queue import new_queue_item
 from plugins.daily_queue.task import DailyStaminaTask
+from src.scene.PositionMap import PositionMap
 from src.tasks.AnomalyTask import AnomalyTask
 
 DAY = "2026-12-01"
@@ -89,6 +90,7 @@ class FakeDailyStaminaTask(DailyStaminaTask):
         self.setup_config(schema)
         self.config = dict(schema.default_config)
         self.info = {}
+        self.pos = PositionMap(self)
         self._progress = Progress()
         self._progress_store = store
         self._active_reward = None
@@ -99,6 +101,8 @@ class FakeDailyStaminaTask(DailyStaminaTask):
             "log_info",
             "log_warning",
             "enter_anomaly",
+            "click_traval_button",
+            "enter_anomaly_from_interac",
             "wait_in_team",
             "sleep",
             "wait_click_confirm",
@@ -115,6 +119,8 @@ class FakeDailyStaminaTask(DailyStaminaTask):
         self.current_game_day = Mock(return_value=DAY)
         self.create_progress_store = Mock(return_value=store)
         self.enter_anomaly.return_value = True
+        self.find_confirms = Mock(return_value=[SimpleNamespace(y=10)])
+        self.wait_until = Mock(side_effect=lambda condition, **kwargs: condition())
 
 
 class TestDailyStaminaTask(unittest.TestCase):
@@ -130,15 +136,15 @@ class TestDailyStaminaTask(unittest.TestCase):
         original_config = task.config
         # 实际按用户显示的队列顺序执行, 不采用固定分配。
         items = []
-        for target, double in (
-            ("异能升级材料", True),
-            ("甲硬币", False),
-            ("角色经验", False),
-            ("弧盘经验", False),
-            ("甲硬币", False),
+        for target, count in (
+            ("异能升级材料", 2),
+            ("甲硬币", 1),
+            ("角色经验", 1),
+            ("弧盘经验", 1),
+            ("甲硬币", 1),
         ):
             item = new_queue_item()
-            item.update(target=target, double=double, target_id=4)
+            item.update(target=target, count=count, target_id=4)
             items.append(item)
         task.config[task.CONF_QUEUE] = items
         task.get_stamina = Mock(side_effect=[240, 160, 120, 80, 40, 0])
@@ -156,23 +162,34 @@ class TestDailyStaminaTask(unittest.TestCase):
         self.assertEqual(claimed[0], (task.TASK_ABILITY, 4, True))
         self.assertEqual(len(claimed), 5)
         self.assertTrue(all(kind == task.TASK_EXP_COIN for kind, _, _ in claimed[1:]))
+        # 毎回の体力確認で開いた画面を使い, 入場のために開き直さない。
+        self.assertEqual(task.open_f1_domain.call_count, len(items))
+        self.assertEqual(task.ensure_main.call_count, len(items))
+        task.enter_anomaly.assert_not_called()
+        task.operate_click.assert_any_call(*task.pos.panels.f1.domain.skill, after_sleep=0.5)
         self.assertIs(task.config, original_config)
         self.assertEqual(task.config[task.CONF_QUEUE], items)
         self.assertEqual(
             self.store.load(),
-            Progress(queue_day=DAY, queue_counts={item["id"]: 1 for item in items}),
+            Progress(queue_day=DAY, queue_counts={item["id"]: item["count"] for item in items}),
         )
 
     def test_failed_entry_and_cancellation_restore_original_config(self):
         task = self.task
         original_config = task.config
         reward = Reward(DAY, "ability", 2, 2, "material")
+        # 画面を再利用できない場合は, ホストの入場経路で再試行する。
+        task.click_traval_button.side_effect = WaitFailedException("travel button missing")
         task.enter_anomaly.return_value = False
         self.assertFalse(task._run_reward(reward, 80))
+        task.enter_anomaly.assert_called_once_with(1)
+        task.enter_anomaly_from_interac.assert_not_called()
         self.assertIs(task.config, original_config)
-        task.enter_anomaly.side_effect = TaskDisabledException()
+        task.enter_anomaly.reset_mock()
+        task.click_traval_button.side_effect = TaskDisabledException()
         with self.assertRaises(TaskDisabledException):
             task._run_reward(reward, 80)
+        task.enter_anomaly.assert_not_called()
         self.assertIs(task.config, original_config)
         self.assertEqual(self.store.load(), Progress())
 
@@ -199,23 +216,26 @@ class TestDailyStaminaTask(unittest.TestCase):
                     side_effect=lambda double: task.claim_with_tracking(lambda: True)
                 )
                 self.assertTrue(task.do_run())
-                self.assertEqual(task.do_combat_and_claim.call_count, 2 - completed)
+                task.do_combat_and_claim.assert_called_once_with(completed == 0)
                 self.assertEqual(self.store.load().queue_counts[item["id"]], 2)
 
-    def test_insufficient_stamina_does_not_start_configured_double_claim(self):
+    def test_insufficient_stamina_for_double_claim_clicks_single_and_saves_one(self):
+        self.prepare_claim()
         item = new_queue_item()
-        item.update(target="异能升级材料", double=True)
+        item.update(target="异能升级材料", count=2, double=True)
         self.task.config[self.task.CONF_QUEUE] = [item]
-        self.task.get_stamina = Mock(return_value=79)
-        self.assertIsNone(self.task.do_run())
-        self.task.enter_anomaly.assert_not_called()
-        self.assertEqual(self.store.load(), Progress())
+        # 単倍の受け取り後は体力が39になり, 残り1回分を次の実行に持ち越す。
+        self.task.get_stamina = Mock(side_effect=[79, 39])
+        self.assertTrue(self.task.do_run())
+        self.assertEqual(self.task.operate_click.call_args, call("single"))
+        self.task.enter_anomaly_from_interac.assert_called_once_with(0)
+        self.assertEqual(self.store.load(), Progress(queue_day=DAY, queue_counts={item["id"]: 1}))
 
     def test_empty_queue_never_reads_stamina(self):
         self.task.get_stamina = Mock()
         self.assertIsNone(self.task.do_run())
         self.task.get_stamina.assert_not_called()
-        self.task.enter_anomaly.assert_not_called()
+        self.task.open_f1_domain.assert_not_called()
 
     def test_pending_requires_user_resolution_and_does_not_read_game(self):
         self.store.save(Progress(pending=Reward(DAY, "ability", 2, 1, "material")))
@@ -226,11 +246,11 @@ class TestDailyStaminaTask(unittest.TestCase):
 
     def test_explicit_recovery_updates_only_the_interrupted_reward(self):
         for resolution, expected in (
-            (self.task.RESULT_CLAIMED, Progress(queue_day=DAY, queue_counts={"material": 1})),
+            (self.task.RESULT_CLAIMED, Progress(queue_day=DAY, queue_counts={"material": 2})),
             (self.task.RESULT_NOT_CLAIMED, Progress()),
         ):
             with self.subTest(resolution=resolution):
-                self.task._progress = Progress(pending=Reward(DAY, "ability", 2, 1, "material"))
+                self.task._progress = Progress(pending=Reward(DAY, "ability", 2, 2, "material"))
                 self.task.config[self.task.CONF_PENDING_RESULT] = resolution
                 self.task._resolve_pending()
                 self.assertEqual(self.store.load(), expected)
@@ -256,7 +276,7 @@ class TestDailyStaminaTask(unittest.TestCase):
         )
         self.assertTrue(self.task.do_combat_and_claim(True))
         self.task.operate_click.assert_called_once_with("double")
-        self.assertEqual(self.store.load(), Progress(queue_day=DAY, queue_counts={"material": 1}))
+        self.assertEqual(self.store.load(), Progress(queue_day=DAY, queue_counts={"material": 2}))
 
     def test_uncertain_result_remains_pending_after_restart(self):
         self.prepare_claim()
