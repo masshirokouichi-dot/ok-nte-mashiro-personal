@@ -209,7 +209,7 @@ class TestSourcePlugins(unittest.TestCase):
                 config = {"debug": False}
                 events = []
                 source_install = Mock(side_effect=lambda root: events.append("source"))
-                startup = Mock(side_effect=lambda cfg: events.append("startup"))
+                startup = Mock(side_effect=lambda: events.append("startup"))
                 app = SimpleNamespace(start=lambda: events.append("start"))
                 modules = {
                     "src.config": SimpleNamespace(config=config),

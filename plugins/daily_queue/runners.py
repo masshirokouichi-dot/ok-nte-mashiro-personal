@@ -1,7 +1,8 @@
 """既存の追猎フローで一戦ずつ実行し, 報酬の進捗をキューで記録する。"""
 
 from src.combat.BaseCombatTask import TeamSurvivalStatus
-from src.tasks.AnomalyHunter import AnomalyHunter
+
+from .host import AnomalyHunter
 
 from .hunter import get_hunter_targets, migrate_hunter_target
 

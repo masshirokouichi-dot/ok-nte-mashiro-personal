@@ -28,7 +28,7 @@ from plugins.daily_queue.planner import (
 from plugins.daily_queue.queue import new_queue_item
 from plugins.daily_queue.task import DailyStaminaTask
 from src.scene.PositionMap import PositionMap
-from src.tasks.AnomalyTask import AnomalyTask
+from src.tasks.onetime.AnomalyTask import AnomalyTask
 
 DAY = "2026-12-01"
 

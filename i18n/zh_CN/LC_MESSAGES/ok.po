@@ -2044,3 +2044,18 @@ msgstr ""
 
 msgid "只刷等级不自动卖鱼, 在可进行NPC交互的位置启动任务"
 msgstr ""
+
+msgid "未在配置或注册表中找到启动器路径, 请手动启动异环启动器"
+msgstr ""
+
+msgid "无法从路径启动异环启动器: {launcher_path}"
+msgstr ""
+
+msgid "自动追球"
+msgstr ""
+
+msgid "自动调整视角并移动到落点。关闭后, 刷经验和闯关仍会复读接球/传球, 周赛仅发球和扣球。"
+msgstr ""
+
+msgid "活动"
+msgstr ""

@@ -7,9 +7,8 @@ from ok import CannotFindException, Logger, WaitFailedException
 from ok.util.config import Config
 from ok.util.file import get_relative_path
 
-from src.tasks.AnomalyTask import AnomalyTask
-
 from .config_io import save_config
+from .host import AnomalyTask
 from .hunter import get_hunter_targets
 from .integration import CONF_ROUTINE_SELECTION
 from .planner import Progress, ProgressStore, Reward, game_day

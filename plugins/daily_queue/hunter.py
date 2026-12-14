@@ -10,6 +10,6 @@ def get_hunter_targets() -> tuple[str, ...]:
 
 def migrate_hunter_target(target: str) -> str:
     """旧 Boss 名を宿主の移行処理で変換し, 不明な対象は勝手に置換しない。"""
-    from src.tasks.AnomalyHunter import AnomalyHunter
+    from .host import AnomalyHunter
 
     return AnomalyHunter.migrate_target(target)
