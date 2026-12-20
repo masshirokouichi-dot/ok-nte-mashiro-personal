@@ -377,6 +377,18 @@
       "file_name": "64.png",
       "width": 2560,
       "height": 1440
+    },
+    {
+      "id": 68,
+      "file_name": "65.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 69,
+      "file_name": "66.png",
+      "width": 1920,
+      "height": 1080
     }
   ],
   "annotations": [
@@ -1373,12 +1385,12 @@
       "image_id": 36,
       "category_id": 78,
       "bbox": [
-        247,
-        258,
-        27,
-        31
+        254,
+        260,
+        30,
+        36
       ],
-      "area": 837,
+      "area": 1080,
       "iscrowd": 0
     },
     {
@@ -1516,12 +1528,12 @@
       "image_id": 44,
       "category_id": 43,
       "bbox": [
-        164,
-        263,
-        33,
-        31
+        187,
+        261,
+        39,
+        37
       ],
-      "area": 1023,
+      "area": 1443,
       "iscrowd": 0
     },
     {
@@ -1886,6 +1898,32 @@
         24
       ],
       "area": 672,
+      "iscrowd": 0
+    },
+    {
+      "id": 118,
+      "image_id": 68,
+      "category_id": 118,
+      "bbox": [
+        224,
+        626,
+        39,
+        44
+      ],
+      "area": 1716,
+      "iscrowd": 0
+    },
+    {
+      "id": 119,
+      "image_id": 69,
+      "category_id": 119,
+      "bbox": [
+        206,
+        499,
+        27,
+        32
+      ],
+      "area": 864,
       "iscrowd": 0
     }
   ],
@@ -2468,6 +2506,16 @@
     {
       "id": 117,
       "name": "volleyball_mouse_icon",
+      "supercategory": ""
+    },
+    {
+      "id": 118,
+      "name": "trackless_enemy_indicator",
+      "supercategory": ""
+    },
+    {
+      "id": 119,
+      "name": "trackless_station_door_left",
       "supercategory": ""
     }
   ]

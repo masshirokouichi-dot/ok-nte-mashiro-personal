@@ -111,6 +111,11 @@ class CombatPlanner(_PlannerRuntime):
     """
 
     LOG_THROTTLE_INTERVAL = 0.5
+    OFF_FIELD_CLAIM_THRESHOLDS: tuple[tuple[float, FieldClaimLevel], ...] = (
+        (30.0, FieldClaimLevel.HIGH),
+        (20.0, FieldClaimLevel.NORMAL),
+        (10.0, FieldClaimLevel.LOW),
+    )
 
     def __init__(self, task: "BaseCombatTask") -> None:
         """创建 planner，并绑定所属 `BaseCombatTask`。"""
@@ -1147,19 +1152,62 @@ class CombatPlanner(_PlannerRuntime):
                     breakdown.add("request_wants_action", 300)
         return score
 
-    def _claims_for(self, char: "BaseChar") -> list[FieldClaim]:
-        return list(self._plan_snapshot_for(char).claims)
+    def _switch_options_for(
+        self, char: "BaseChar"
+    ) -> tuple[_Action | None, _Action | None, FieldClaim | None]:
+        return (
+            self._best_scoring_action_for(char),
+            self._field_time_action(char),
+            self._best_field_claim_for(char),
+        )
+
+    def _combat_start_time(self):
+        session = self.task._combat_session
+        return session.combat_start if session is not None else self.task.clock.UNSET
+
+    def _off_field_reference_time(self, char: "BaseChar", combat_start):
+        last_switch = char.last_switch_time
+        if not last_switch:
+            return combat_start
+        if combat_start and last_switch < combat_start:
+            return combat_start
+        return last_switch
+
+    def _off_field_claim_for(
+        self, char: "BaseChar", current_char: "BaseChar | None"
+    ) -> FieldClaim | None:
+        combat_start = self._combat_start_time()
+        ref_time = self._off_field_reference_time(char, combat_start)
+        if not ref_time:
+            return None
+        elapsed = self.task.time_elapsed_accounting_for_freeze(ref_time)
+        for threshold, level in self.OFF_FIELD_CLAIM_THRESHOLDS:
+            if elapsed >= threshold:
+                break
+        else:
+            return None
+
+        rank = (ref_time, char.last_perform, char.index)
+        for other in self.state.chars:
+            if other == current_char or other == char or not self._can_switch_to(other):
+                continue
+            other_time = self._off_field_reference_time(other, combat_start)
+            if not other_time or (other_time, other.last_perform, other.index) >= rank:
+                continue
+            if any(self._switch_options_for(other)):
+                return None
+        return FieldClaim(_source=char.index, level=level, reason=f"off-field {elapsed:.1f}s")
+
+    @staticmethod
+    def _field_claim_rank(claim: FieldClaim) -> tuple[bool, int]:
+        return claim.level == FieldClaimLevel.STRICT, FIELD_CLAIM_SCORES.get(claim.level, 0)
 
     def _best_field_claim_for(self, char: "BaseChar") -> FieldClaim | None:
-        claims = [claim for claim in self._claims_for(char) if claim.matches_char(char)]
-        if not claims:
-            return None
+        claims = self._plan_snapshot_for(char).claims
         return max(
-            claims,
-            key=lambda claim: (
-                claim.level == FieldClaimLevel.STRICT,
-                FIELD_CLAIM_SCORES.get(claim.level, 0),
-            ),
+            (claim for claim in claims if claim.matches_char(char)),
+            default=None,
+            key=self._field_claim_rank,
         )
 
     def _strict_claim_decision(
@@ -1207,13 +1255,19 @@ class CombatPlanner(_PlannerRuntime):
         self, char: "BaseChar", context: CombatContext, current_char: bool
     ) -> tuple[int, str, ExpectedEntry | None, _ScoreBreakdown]:
         breakdown = _ScoreBreakdown()
-        action = self._best_scoring_action_for(char)
-        field_claim = self._best_field_claim_for(char)
-        field_action = self._field_time_action(char)
+        options = self._switch_options_for(char)
+        action, field_action, own_claim = options
+        expected = own_claim.expected_entry if own_claim else None
+        field_claim = own_claim
+        if not current_char and any(options):
+            idle_claim = self._off_field_claim_for(char, context.current_char)
+            if idle_claim and (
+                not own_claim or self._field_claim_rank(idle_claim) > self._field_claim_rank(own_claim)
+            ):
+                field_claim = idle_claim
 
         score = 0
         reason = "no ready action"
-        expected = None
 
         if action is not None:
             score = self._score_action(char, action, breakdown)
@@ -1221,14 +1275,12 @@ class CombatPlanner(_PlannerRuntime):
         elif field_action is not None:
             score = self._base_action_score(field_action, breakdown, "field_time_tags")
             reason = field_action.reason
-            expected = None
 
         if field_claim is not None:
             claim_score = FIELD_CLAIM_SCORES.get(field_claim.level, 0)
             score += claim_score
             breakdown.add(f"field_claim:{field_claim.level.value}", claim_score)
             reason = f"field claim: {field_claim.reason}"
-            expected = field_claim.expected_entry or expected
 
         for request in self.state.active_requests:
             if (
