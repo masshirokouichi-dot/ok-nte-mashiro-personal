@@ -1,4 +1,5 @@
 from ok import (
+    Box,
     CannotFindException,
     TaskDisabledException,
     WaitFailedException,
@@ -87,30 +88,40 @@ class DailyClaimTask(BaseStaminaTask):
             block=True,
         )
         self.sleep(1)
-        if self.find_one(Labels.f1_activity_mission):
-            self.operate_click(0.2348, 0.7653)
+
+        if claim := self.find_one(Labels.f1_activity_mission, box=Labels.box_f1_activity_claim):
+            self.operate_click(claim)
             self.sleep(2)
 
         self.ocr_daily_activity()
-        target = self.get_activity_reward_box()
-        if not target:
-            if self.find_one(Labels.f1_activity_claimed, box=Labels.box_f1_activity_reward):
-                self.log_info("活跃度奖励已领取")
-                return True
-            self.log_error("无法找到活跃度奖励领取框")
-            return False
-        self.wait_until(
-            lambda: not self.get_activity_reward_box(),
-            pre_action=lambda: self.operate_click(target, interval=1),
-        )
-        self.sleep(1)
-        return True
+
+        if target := self.get_activity_reward_box():
+            self.wait_until(
+                lambda: not self.find_one(Labels.f1_activity_panel, threshold=0.85),
+                pre_action=lambda: self.operate_click(target, interval=2),
+            )
+            self.sleep(0.5)
+            self.wait_until(
+                lambda: self.find_one(Labels.f1_activity_panel, threshold=0.85),
+                pre_action=lambda: self.operate_click(target, interval=2),
+                raise_if_not_found=True,
+            )
+            self.sleep(0.5)
+
+        if self.find_one(Labels.f1_activity_claimed, box=Labels.box_f1_activity_100):
+            return True
+        else:
+            self.set_daily_failure_reason(
+                ("100活跃度奖励未确认领取", "100 activity reward not confirmed")
+            )
+
+        return False
 
     def get_activity_reward_box(self):
         box = self.get_box_by_name(Labels.box_f1_activity_reward)
         mask = iu.binarize_bgr_by_brightness(self.frame, threshold=245, to_bgr=False)
         mask = iu.morphology_mask(mask, kernel_size=7, to_bgr=True)
-        reward_boxes = find_color_rectangles(
+        reward_boxes: list[Box] = find_color_rectangles(
             mask, color_range=text_white_color, min_width=10, min_height=10, box=box, threshold=0.6
         )
         if reward_boxes:

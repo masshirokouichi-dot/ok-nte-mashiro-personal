@@ -89,6 +89,12 @@ config = {
             "file_name": "city_delivery",
             "supported_languages": ["zh_CN"],
         },
+        {
+            "url": "https://github.com/Lucien0/ok-nte-drive-fit",
+            "name": "空幕 · 驱动块优先配装",
+            "file_name": "nte_drive_fit",
+            "supported_languages": ["zh_CN"],
+        },
     ],
     "gui": {
         "type": "qt",
@@ -284,6 +290,6 @@ config = {
     "update_pyappify": {
         "to_version": "1.2.10",
         "zip_url": "https://github.com/BnanZ0/ok-nte/releases/download/v1.5.24/ok-nte-win32.zip",
-        "sha256": "06e536371cffb3b12000c46e24250d38bcedf307b54d9f9d6c123611f84f9828"
+        "sha256": "06e536371cffb3b12000c46e24250d38bcedf307b54d9f9d6c123611f84f9828",
     },
 }
